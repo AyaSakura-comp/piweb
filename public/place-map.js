@@ -935,12 +935,13 @@ const PIN_PATH =
 // ── the map moved where it is ──────────────────────────────────────────────
 //
 // 「我想操作這個，不影響效能下」 (2026-11-28, the map in a reply circled): the
-// map in the transcript moves under the fingers where it is. A drag that starts
-// sideways moves it (then any way it goes), two fingers pinch it, a double tap
-// zooms in; a drag that starts up or down still scrolls the conversation
-// (`touch-action: pan-y`), so a map never traps the transcript. With a mouse a
-// drag moves it, a double click zooms in, the wheel alone scrolls on, and a
-// trackpad pinch (or ⌘/Ctrl and the wheel) zooms a map once it is live.
+// map in the transcript moves under the fingers where it is. A drag any way
+// moves it and two fingers pinch it; a finger on the map never scrolls the
+// conversation (`touch-action: none`; 「操作地圖的時候不要捲動整個chat」), which
+// scrolls from anywhere else. A tap still opens it full screen (「點開地圖之後，
+// 放大的功能不要拔」). With a mouse a drag moves it, the wheel alone scrolls
+// on, and a trackpad pinch (or ⌘/Ctrl and the wheel) zooms a map once it is
+// live.
 //
 // It costs nothing until it is moved. It stays a picture; the first gesture
 // moves the picture itself, at once, while a live MapLibre map is made under
@@ -953,7 +954,6 @@ const PIN_PATH =
 const MIN_ZOOM = 2;
 const MAX_ZOOM = 19;
 const LIVE_IDLE_MS = 30_000;
-const DOUBLE_TAP_MS = 300;
 /** How far a gesture has moved what is on screen: p → a·p + (x, y), CSS px. */
 const NO_SHIFT = Object.freeze({ a: 1, x: 0, y: 0 });
 const isUnmoved = (shift) => shift.a === 1 && !shift.x && !shift.y;
@@ -1127,10 +1127,8 @@ function bindMoves(card) {
   const { view } = state;
   const pointers = new Map();
   let gesture = null;
-  let lastTap = null;
   let pending = NO_SHIFT;
   let frame = 0;
-  let tween = 0;
   let wheelEnd = 0;
 
   const local = (event) => {
@@ -1174,44 +1172,12 @@ function bindMoves(card) {
     untouched(card);
     if (state.live && !state.live.shown) void handOver(card);
   };
-  const stopTween = () => {
-    cancelAnimationFrame(tween);
-    tween = 0;
-  };
-
   const begin = () => {
     gesture.moving = true;
     // A mouse drag goes on outside the map. (Not from the press: a click on a
     // pin would then land on the map instead.)
     if (gesture.mouse) view.setPointerCapture?.(gesture.id);
     goLive(card);
-  };
-
-  /** Twice as close about `p`, eased: the live map, or the picture till it takes over. */
-  const zoomIn = (p) => {
-    const a = within(2);
-    if (a === 1) return;
-    const live = goLive(card);
-    const ms = reducedMotion() ? 0 : 260;
-    if (live.shown) {
-      live.map.easeTo({ zoom: live.map.getZoom() + Math.log2(a), around: live.map.unproject([p.x, p.y]), duration: ms });
-      untouched(card);
-      return;
-    }
-    const base = state.shift;
-    const start = performance.now();
-    state.gesture = true;
-    const step = (now) => {
-      const t = ms ? Math.min(1, (now - start) / ms) : 1;
-      state.shift = compose(shiftBetween(p, p, a ** (1 - (1 - t) ** 3)), base);
-      showShift(state);
-      if (t < 1) tween = requestAnimationFrame(step);
-      else {
-        tween = 0;
-        done();
-      }
-    };
-    tween = requestAnimationFrame(step);
   };
 
   /** A finger let go while moving glides on a little, as MapLibre's own drag does. */
@@ -1241,7 +1207,8 @@ function bindMoves(card) {
     // like the rest of it; only a tap on it picks its place.)
     if (event.target.closest('.place-map-expand')) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
-    stopTween();
+    // A touch that stops a gliding map only stops it: its tap opens nothing.
+    if (state.live?.map?.isMoving()) state.movedAt = event.timeStamp;
     state.live?.map?.stop();
     pointers.set(event.pointerId, local(event));
     state.gesture = true;
@@ -1256,11 +1223,8 @@ function bindMoves(card) {
     const p = local(event);
     pointers.set(event.pointerId, p);
     if (!gesture.moving) {
-      const dx = p.x - gesture.start.x;
-      const dy = p.y - gesture.start.y;
-      // Up or down is the conversation's (the browser scrolls it and cancels this pointer).
-      const sideways = gesture.mouse ? Math.hypot(dx, dy) > 3 : Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.2;
-      if (!sideways) return;
+      // Any way at all: the map has the finger, the conversation does not scroll.
+      if (Math.hypot(p.x - gesture.start.x, p.y - gesture.start.y) <= (gesture.mouse ? 3 : 6)) return;
       begin();
     }
     const now = measure();
@@ -1284,17 +1248,13 @@ function bindMoves(card) {
     const ended = gesture;
     gesture = null;
     flush();
-    // The click a mouse sends after a drag is not a pin's tap.
-    if (ended.moving) state.movedAt = event.timeStamp;
     if (ended.moving) {
+      // The click a mouse sends after a drag is not a tap (pin or map); a
+      // finger that moved sends none.
+      if (ended.mouse) state.movedAt = event.timeStamp;
       if (event.type === 'pointerup') glide(ended.samples, event.timeStamp);
-    } else if (event.type === 'pointerup') {
-      const p = local(event);
-      const double = lastTap && event.timeStamp - lastTap.t < DOUBLE_TAP_MS && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 30;
-      lastTap = double ? null : { t: event.timeStamp, ...p };
-      if (double) zoomIn(p);
     }
-    if (!tween) done();
+    done();
   };
   view.addEventListener('pointerup', lift);
   view.addEventListener('pointercancel', lift);
@@ -1306,7 +1266,6 @@ function bindMoves(card) {
   state.onWheel = (event) => {
     if ((!event.ctrlKey && !event.metaKey) || card.dataset.state !== 'ready' || state.resting) return;
     event.preventDefault();
-    stopTween();
     goLive(card);
     state.gesture = true;
     const p = local(event);
@@ -1589,8 +1548,8 @@ export function renderPlaceMap(code, doc = document) {
   lost.textContent = '地圖上找不到這個地點';
   lost.hidden = true;
   view.append(image, pins, credit, expand, lost);
-  // The map moves where it is (bindMoves); the expand mark, or Enter, opens it
-  // full screen. A tap elsewhere on it is the map's, not the transcript's.
+  // The map moves where it is (bindMoves); a tap on it (a pin's picks its
+  // place), or Enter, opens it full screen, where it is bigger.
   const open = (event) => {
     event.preventDefault();
     if (card.dataset.state !== 'ready') return;
@@ -1598,8 +1557,9 @@ export function renderPlaceMap(code, doc = document) {
     void openPlaceMapViewer(card);
   };
   view.addEventListener('click', (event) => {
-    if (event.target.closest('.place-map-expand')) open(event);
-    else event.preventDefault();
+    // A mouse's click after it dragged the map is not a tap.
+    if (performance.now() - (states.get(card)?.movedAt ?? -Infinity) < 300) event.preventDefault();
+    else open(event);
   });
   view.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') open(event);

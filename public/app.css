@@ -3884,7 +3884,7 @@ html.keyboard-shell .life-edge-hint {
   opacity: 0.5;
 }
 
-/* The expand mark at the top left opens the map full screen; a 44px target. */
+/* A tap opens the map full screen: the expand mark at the top left says so. */
 .place-map-expand {
   position: absolute;
   top: 8px;
@@ -3935,12 +3935,12 @@ html.keyboard-shell .life-edge-hint {
   display: none;
 }
 
-/* The map moves where it is (place-map.js bindMoves): a drag that starts up
-   or down is the conversation's scroll; one that starts sideways, and a
-   pinch, move the map. */
+/* The map moves where it is (place-map.js bindMoves): a finger on it moves
+   the map any way and never scrolls the conversation; a tap opens it full
+   screen. */
 .place-map[data-state='ready'] .place-map-view {
   cursor: grab;
-  touch-action: pan-y;
+  touch-action: none;
   -webkit-tap-highlight-color: transparent;
 }
 

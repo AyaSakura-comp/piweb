@@ -425,14 +425,17 @@ alike). The frame is 14px-rounded with a 1px `--border`, at most 560px wide.
 
 **Moved where it is** (「我想操作這個，不影響效能下」, 2026-11-28, the map in a
 reply circled): the map in the transcript moves under the fingers in place
-(`bindMoves()`). A drag that starts sideways moves it (then any way it goes),
-two fingers pinch it about their middle, a double tap zooms in twice as close;
-a drag that starts up or down still scrolls the conversation
-(`touch-action: pan-y`), so a map never traps the transcript. A finger on a
-pin moves the map like the rest of it; only a tap picks the place. With a
-mouse a drag moves it, a double click zooms in, the wheel alone scrolls on, and
-once the map is live (moved) a trackpad pinch (or ⌘/Ctrl and the wheel) zooms
-it: its wheel listener, which must be able to cancel, is there only while the
+(`bindMoves()`). A drag any way moves it and two fingers pinch it about their
+middle; a finger on the map never scrolls the conversation
+(`touch-action: none`; 「操作地圖的時候不要捲動整個chat」, the first cut let a
+drag that started up or down scroll it), which scrolls from anywhere else. A
+tap opens it full screen, as before (「點開地圖之後，放大的功能不要拔」: the first
+cut had moved that to the expand mark alone and zoomed on a double tap). A
+finger on a pin moves the map like the rest of it; only a tap picks the place.
+A touch that stops a gliding map only stops it. With a mouse a drag moves it,
+a click opens it (not the click a drag ends with), the wheel alone scrolls on,
+and once the map is live (moved) a trackpad pinch (or ⌘/Ctrl and the wheel)
+zooms it: its wheel listener, which must be able to cancel, is there only while the
 map is live (as are MapLibre's own on its map), so a resting map never holds a
 scroll for the main thread (its pointer listeners never hold one, its
 `touchstart` is passive). Zoom stays within 2–19. A card brought to the front
@@ -456,9 +459,9 @@ and read in one task, so the canvas keeps no drawing buffer) and the WebGL map
 is removed; scrolled back, the map is where it was left. A theme switch or a
 new size frames every place again.
 
-**Full screen** (「想要手指可以自由操作地圖」, 2026-11-28): the expand mark at the
-map's top left (a 28px frosted circle, a 44px target; Enter on the focused map
-too) opens it as a live map
+**Full screen** (「想要手指可以自由操作地圖」, 2026-11-28): a tap on the map (the
+expand mark at its top left says so: a 28px frosted circle, a 44px target;
+Enter on the focused map too) opens it as a live map
 over everything (`openPlaceMapViewer()`, z-index 110, the map's own background):
 one finger pans, two pinch, no rotation or tilt. The same pins and cards lie
 over it (cards at the foot above the safe area, at most 600px wide); a card in

@@ -318,10 +318,10 @@ test('a reply\'s places are numbered pins on one map with a card each over its f
   expect(errors).toEqual([]);
 });
 
-// 「想要手指可以自由操作地圖」 (2026-11-28): the expand mark at the map's top left
-// opens it full screen as a live map that a finger drags and a pinch (here the
-// wheel) zooms, with the cards.
-test('the expand mark opens the map full screen, where it moves with the finger and zooms', async ({ page }, info) => {
+// 「想要手指可以自由操作地圖」 (2026-11-28): a tap on the map (the expand mark at
+// its top left says so) opens it full screen as a live map that a finger drags
+// and a pinch (here the wheel) zooms, with the cards.
+test('a tap opens the map full screen, where it moves with the finger and zooms', async ({ page }, info) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await fakeServices(page);
@@ -450,9 +450,10 @@ async function touchscreen(page: Page) {
 }
 
 // 「我想操作這個，不影響效能下」 (2026-11-28, the map in a reply circled): the
-// map in the transcript moves where it is. A drag that starts sideways moves
-// it, two fingers pinch it, a double tap zooms in; one that starts up or down
-// still scrolls the conversation. It is a picture until moved, the live map
+// map in the transcript moves where it is. A drag any way moves it, two
+// fingers pinch it, and a finger on it never scrolls the conversation
+// (「操作地圖的時候不要捲動整個chat」); a tap still opens it full screen
+// (「點開地圖之後，放大的功能不要拔」). It is a picture until moved, the live map
 // made only then, one at a time, and let go (its view kept) once off screen.
 test('the map in the transcript moves under the fingers where it is, one live map at a time', async ({ page }, info) => {
   const errors: string[] = [];
@@ -490,8 +491,8 @@ test('the map in the transcript moves under the fingers where it is, one live ma
   // A picture until moved: no WebGL map is held.
   await expect(live).toHaveCount(0);
   expect(await page.locator('#messages canvas').count()).toBe(0);
-  // Up and down are the conversation's.
-  expect(await card.locator('.place-map-view').evaluate((el) => getComputedStyle(el).touchAction)).toBe('pan-y');
+  // A finger on the map is the map's, in every direction.
+  expect(await card.locator('.place-map-view').evaluate((el) => getComputedStyle(el).touchAction)).toBe('none');
   // A resting map holds no scroll for the main thread: nothing on it, or
   // inside it, listens to a touch or the wheel in a way that may cancel.
   const cdp = await page.context().newCDPSession(page);
@@ -510,30 +511,32 @@ test('the map in the transcript moves under the fingers where it is, one live ma
   };
   expect(await blocking()).toEqual([]);
 
-  // A drag that starts up or down scrolls the conversation; the map stays.
-  const top = await scrolled();
-  await fingers.down([at(box.width / 2, 120)]);
-  await fingers.move([at(box.width / 2, 120)], [at(box.width / 2 + 6, 20)], 12);
-  await fingers.up();
-  await expect.poll(scrolled).toBeGreaterThan(top + 40);
-  expect(near(await pinsAt(), start)).toBe(true);
-  await expect(live).toHaveCount(0);
-  await card.evaluate((el) => el.scrollIntoView({ block: 'start' }));
-  await page.waitForTimeout(300);
-  const view = (await card.locator('.place-map-view').boundingBox())!;
-  const on = (x: number, y: number): [number, number] => [view.x + x, view.y + y];
+  const view = box;
+  const on = at;
 
-  // A drag that starts sideways moves the map with the finger at once (the
-  // picture itself, while the live map is made)...
-  await fingers.down([on(200, 110)]);
-  await fingers.move([on(200, 110)], [on(120, 150)], 10);
-  expect(near(await pinsAt(), start.map(([x, y]) => [x - 80, y + 40]))).toBe(true);
+  // A drag up the map moves the map with the finger at once (the picture
+  // itself, while the live map is made); the conversation stays where it is...
+  const top = await scrolled();
+  await fingers.down([on(200, 160)]);
+  await fingers.move([on(200, 160)], [on(185, 70)], 12);
+  expect(near(await pinsAt(), start.map(([x, y]) => [x - 15, y - 90]))).toBe(true);
   await page.screenshot({ path: info.outputPath('inline-dragging.png') });
   await fingers.up();
+  expect(await scrolled()).toBe(top);
   // ...and the live map takes over once the finger lifts, showing the same.
   await expect(card).toHaveAttribute('data-live', 'true', { timeout: 5_000 });
   await expect(card.locator('.place-map-live canvas')).toHaveCount(1);
-  expect(near(await pinsAt(), start.map(([x, y]) => [x - 80, y + 40]))).toBe(true);
+  expect(near(await pinsAt(), start.map(([x, y]) => [x - 15, y - 90]))).toBe(true);
+  // Sideways too.
+  const moved = await pinsAt();
+  await fingers.down([on(200, 110)]);
+  await fingers.move([on(200, 110)], [on(120, 150)], 10);
+  // (Held still before lifting: a flick would glide on.)
+  await page.waitForTimeout(200);
+  await fingers.up();
+  await page.waitForTimeout(300);
+  expect(near(await pinsAt(), moved.map(([x, y]) => [x - 80, y + 40]), 2)).toBe(true);
+  expect(await scrolled()).toBe(top);
   await expect(card.locator('.place-map-image')).toBeHidden();
   // (Only while it is live does it listen to the wheel, for a trackpad pinch,
   // as MapLibre's own listeners are there only while its map is.)
@@ -553,14 +556,7 @@ test('the map in the transcript moves under the fingers where it is, one live ma
   const mid = 200;
   expect(Math.abs((pinched[1][0] - mid) / (before[1][0] - mid) - 3)).toBeLessThan(0.35);
 
-  // A double tap zooms in twice as close about it.
-  const tapped = await pinsAt();
-  await fingers.tap(on(200, 120));
-  await page.waitForTimeout(80);
-  await fingers.tap(on(200, 120));
-  await page.waitForTimeout(700);
-  expect(spread(await pinsAt()) / spread(tapped)).toBeGreaterThan(1.9);
-  expect(spread(await pinsAt()) / spread(tapped)).toBeLessThan(2.1);
+  expect(await scrolled()).toBe(top);
 
   // A card brought to the front whose place is out of sight brings it in.
   const third = card.locator('.place-map-marker', { hasText: '3' });
@@ -601,13 +597,6 @@ test('the map in the transcript moves under the fingers where it is, one live ma
       return seen;
     }),
   ).toBe(0);
-  // A tap on the map is not the transcript's tap for full-screen reading.
-  const appClass = await page.locator('#app').getAttribute('class');
-  await fingers.tap(on(260, 60));
-  await page.waitForTimeout(400);
-  expect(await page.locator('#app').getAttribute('class')).toBe(appClass);
-  await expect(page.locator('.place-map-viewer')).toHaveCount(0);
-
   // Scrolled off screen, the live map lets go; its view stays as the picture.
   const kept = await pinsAt();
   await scroller.evaluate((el) => el.scrollBy(0, 900));
@@ -650,11 +639,17 @@ test('the map in the transcript moves under the fingers where it is, one live ma
   await expect(live).toHaveCount(1);
   await expect(card).not.toHaveAttribute('data-live', 'true');
 
-  // The expand mark opens it full screen, and the map in the transcript lets go.
-  await other.locator('.place-map-view').click({ position: { x: 22, y: 22 } });
+  // A tap anywhere on the map opens it full screen (not the transcript's tap
+  // for full-screen reading), and the map in the transcript lets go.
+  const appClass = await page.locator('#app').getAttribute('class');
+  // (A moment after the drag: a touch on a map still moving stops it rather
+  // than opening it, and Chrome sends no click for a tap on a drag's heels.)
+  await page.waitForTimeout(1000);
+  await fingers.tap([otherBox.x + otherBox.width / 2, otherBox.y + 60]);
   const viewer = page.locator('.place-map-viewer');
   await expect(viewer).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
   await expect(live).toHaveCount(0);
+  expect(await page.locator('#app').getAttribute('class')).toBe(appClass);
   await viewer.locator('.place-map-viewer-close').click();
   await expect(viewer).toHaveCount(0);
   expect(errors).toEqual([]);
