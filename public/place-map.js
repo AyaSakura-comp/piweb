@@ -649,7 +649,20 @@ function placePins(state, at) {
 function showShift(state) {
   const { a, x, y } = state.shift;
   state.image.style.transform = isUnmoved(state.shift) ? '' : `translate(${x}px, ${y}px) scale(${a})`;
-  if (!state.live?.shown) placePins(state, state.at.map((p) => ({ x: a * p.x + x, y: a * p.y + y })));
+  if (state.live?.shown) return;
+  placePins(state, state.at.map((p) => ({ x: a * p.x + x, y: a * p.y + y })));
+  follow(state);
+}
+
+/**
+ * A live map not yet shown keeps to what the moved picture shows, so what a
+ * gesture uncovers beside the picture is the map there.
+ */
+function follow(state) {
+  const map = state.live?.map;
+  if (!map || state.live.shown) return;
+  map.jumpTo({ center: state.camera.center, zoom: state.camera.zoom });
+  moveMap(map, state.shift);
 }
 
 // A Dashboard pane resizing, or the theme switching, redraws every drawn map.
@@ -1027,6 +1040,7 @@ function goLive(card) {
     live.map.on('move', () => {
       if (live.shown) placePins(state, pinsOn(live.map, state));
     });
+    follow(state);
     await settled(live.map, 'load', DRAW_TIMEOUT_MS);
     await handOver(card);
   })().catch(() => {
@@ -1044,8 +1058,7 @@ async function handOver(card) {
   const live = state.live;
   while (live?.map && state.live === live && !live.shown && !state.gesture) {
     const shift = state.shift;
-    live.map.jumpTo({ center: state.camera.center, zoom: state.camera.zoom });
-    moveMap(live.map, shift);
+    follow(state);
     await settled(live.map, 'idle', 1500);
     if (state.live !== live || live.shown || state.gesture || state.shift !== shift) continue;
     live.shown = true;

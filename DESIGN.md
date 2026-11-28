@@ -443,8 +443,9 @@ so the drawer and Life edge swipes and a Dashboard pane's pinch never start
 from it, and a tap on it is not the transcript's tap for full-screen reading.
 
 It costs nothing until moved: it stays the picture, and the first gesture
-moves the picture itself at once (the pins with it, the map's land colour
-where it has no picture yet) while a live MapLibre map is made beneath it,
+moves the picture itself at once (the pins with it) while a live MapLibre map
+is made beneath it, kept to the picture's view, so what the gesture uncovers
+is the map there once it has drawn (the land colour until then),
 `interactive: false` (these gestures drive it, a release glides on as
 MapLibre's own drag does). Between gestures, once that map shows the same view,
 it takes over (~0.5 s on a desktop with OpenFreeMap; the two line up road for
