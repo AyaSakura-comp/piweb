@@ -502,3 +502,73 @@ test.describe('a streaming reply', () => {
     expect(errors).toEqual([]);
   });
 });
+
+// piscord (the Discord bridge) posts a ```map block as a picture with buttons
+// that move it (「我想要讓discord 也可以操作…操作地圖」, 2026-11-28), drawn with
+// placeMapStill on its snapshot page. Its contract: the pins and the card of
+// the place in front, and a camera whose centre stays the middle above the
+// card, so a press can build on the last.
+test('a still for Discord: pins, the card in front, and a camera the next press builds on', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await fakeServices(page);
+  await routeApi(page, []);
+  await open(page);
+  const result = await page.evaluate(async () => {
+    const { placeMapStill } = await import('/place-map.js');
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:0;top:0;width:640px;height:400px';
+    document.body.append(host);
+    const places = [
+      { name: '中埔穀倉農創園區', address: '嘉義縣中埔鄉頂山門36號', point: [23.4227, 120.5225] },
+      { name: '不存在的地方', address: '', point: null },
+      { name: '赤崁樓', address: '臺南市中西區民族路二段212號', point: [22.9975, 120.2025] },
+    ];
+    const look = () => ({
+      pins: [...host.querySelectorAll('.place-map-marker')].map((pin) => [pin.textContent, pin.getAttribute('aria-pressed')]),
+      card: host.querySelector('.place-map-card[data-active] .place-map-name')?.textContent,
+      cardsShown: [...host.querySelectorAll('.place-map-card')].filter((c) => getComputedStyle(c).display !== 'none').length,
+      lost: !host.querySelector('.place-map-lost')!.hidden,
+      canvas: Boolean(host.querySelector('canvas')),
+    });
+    const all = await placeMapStill(host, places, {});
+    const first = { ...look(), camera: all.camera };
+    all.remove();
+    const there = await placeMapStill(host, places, { selected: 2, camera: { place: 2, zoom: 12 } });
+    const second = { ...look(), camera: there.camera };
+    there.remove();
+    // The same camera again, a step closer: the place stays in the middle.
+    const closer = await placeMapStill(host, places, { selected: 2, camera: { center: second.camera.center, zoom: 13 } });
+    // Where the pin's tip stands, against the middle above the card.
+    const tip = host.querySelector('.place-map-marker[aria-pressed="true"]')!.getBoundingClientRect();
+    const cards = host.querySelector('.place-map-cards')!.getBoundingClientRect();
+    const third = { ...look(), camera: closer.camera, tip: [tip.left + tip.width / 2, tip.bottom], above: cards.top };
+    closer.remove();
+    const none = await placeMapStill(host, places, { selected: 1, camera: third.camera });
+    const fourth = look();
+    none.remove();
+    return { first, second, third, fourth };
+  });
+  expect(result.first).toMatchObject({
+    pins: [['1', 'true'], ['3', 'false']],
+    card: '中埔穀倉農創園區',
+    cardsShown: 1,
+    lost: false,
+    canvas: true,
+  });
+  // Every place in one frame: the camera lies between them.
+  expect(result.first.camera.center[1]).toBeLessThan(23.4227);
+  expect(result.first.camera.center[1]).toBeGreaterThan(22.9975);
+  expect(result.second).toMatchObject({ pins: [['1', 'false'], ['3', 'true']], card: '赤崁樓' });
+  expect(result.second.camera.zoom).toBeCloseTo(12, 6);
+  expect(result.second.camera.center[0]).toBeCloseTo(120.2025, 6);
+  expect(result.second.camera.center[1]).toBeCloseTo(22.9975, 6);
+  expect(result.third.camera.zoom).toBeCloseTo(13, 6);
+  expect(result.third.camera.center[0]).toBeCloseTo(120.2025, 6);
+  // The tip stands mid-way across, half-way down what the card leaves.
+  expect(Math.abs(result.third.tip[0] - 320)).toBeLessThan(1.5);
+  expect(Math.abs(result.third.tip[1] - (result.third.above - 10) / 2)).toBeLessThan(6);
+  // A place with no pin in front: its card, and a word that it is not on the map.
+  expect(result.fourth).toMatchObject({ card: '不存在的地方', lost: true });
+  expect(errors).toEqual([]);
+});

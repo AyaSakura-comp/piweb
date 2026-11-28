@@ -4230,13 +4230,41 @@ html.keyboard-shell .life-edge-hint {
   height: 36px;
 }
 
-.place-map-viewer .place-map-marker {
+:is(.place-map-viewer, .place-map-still) .place-map-marker {
   position: relative;
   margin: 0;
 }
 
-.place-map-viewer:has(.place-map-marker[aria-pressed='true']) .place-map-marker:not([aria-pressed='true']) {
+:is(.place-map-viewer, .place-map-still):has(.place-map-marker[aria-pressed='true'])
+  .place-map-marker:not([aria-pressed='true']) {
   opacity: 0.5;
+}
+
+/* ── a still for Discord (place-map.js placeMapStill) ───────────────────
+   piscord posts a ```map block as a picture with buttons that move it; the
+   caller sizes the frame. The place in front has its card alone at the foot
+   (the buttons, not a swipe, bring the next). */
+.place-map-still {
+  --map-bg: #2f3136;
+  position: relative;
+  overflow: hidden;
+  background: var(--map-bg);
+}
+
+:root[data-theme='light'] .place-map-still {
+  --map-bg: #f4f2ed;
+}
+
+.place-map-still .place-map-card {
+  flex-basis: 100%;
+}
+
+.place-map-still .place-map-card:not([data-active]) {
+  display: none;
+}
+
+.place-map-still .place-map-lost {
+  left: 8px;
 }
 
 /* No place found, or no map could be drawn: the cards alone, one under another. */

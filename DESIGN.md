@@ -435,6 +435,16 @@ is thrown away; only one is open at a time. Its touches stop at the overlay, so
 the drawer and Life edge swipes never start from it. The tap is not the
 transcript's full-screen-reading tap (the map is `role="button"`).
 
+**In Discord** (「我想要讓discord 也可以操作…操作地圖」, 2026-11-28): piscord
+posts a ```map block as a still drawn by `placeMapStill()` on its snapshot page
+(640×400, the dark map): the same pins and colours, the card of the place in
+front alone at the foot (no peeking neighbour: buttons, not a swipe, bring the
+next), the credit chip at the top right, 地圖上找不到這個地點 at the top left
+when the place in front has no pin. Its camera's centre is the middle of the map
+above the card, so a place brought there stays in sight as the map zooms about
+it. The buttons that move it, and the link to the live map, are piscord's
+(`src/live-page/place-map.ts`).
+
 The cards show at once; the map area says 定位中… until the pins are placed,
 then fades in (240ms). In the transcript the map is not interactive: it is drawn off screen by
 MapLibre (`public/vendor/maplibre-gl-6.17.0/`, loaded only when a reply has a

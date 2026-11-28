@@ -858,6 +858,103 @@ export async function openPlaceMapViewer(card) {
   }
 }
 
+// ── a still for a chat that cannot hold a live map ─────────────────────────
+//
+// piscord (the Discord bridge) posts a ```map block as a picture with buttons
+// that move it: the next place, zoom, pan, every place (「我想要讓discord 也可以
+// 操作…操作地圖」, 2026-11-28). Each press draws a new still here, so Discord's
+// map looks like this one: the same colours, pins and card.
+
+/**
+ * Draw `places` ({ name, address, point: [lat, lon] | null }, numbered by
+ * position) into `host`, which the caller sizes, and resolve once the map has
+ * settled. `camera` is null for every place in one frame, `{ place, zoom }` to
+ * bring a place to the middle above the card, or `{ center: [lon, lat], zoom }`
+ * with that point there; `pan: [x, y]` (CSS px) then moves it. `selected` is the place in front: its
+ * card at the foot, its pin standing out. Resolves to the camera drawn, to
+ * build the next press on, and a `remove()` that lets the map go.
+ */
+export async function placeMapStill(host, places, { camera = null, pan = null, selected = 0, theme = 'dark' } = {}) {
+  const doc = host.ownerDocument;
+  const numbered = places.map((place, index) => ({ ...place, index }));
+  const located = numbered.filter((place) => Array.isArray(place.point));
+  host.classList.add('place-map-still');
+  host.dataset.places = String(places.length);
+  const mapHost = doc.createElement('div');
+  // Inline: MapLibre's own stylesheet makes its container `position: relative`.
+  mapHost.style.cssText = 'position:absolute;inset:0';
+  const credit = doc.createElement('span');
+  credit.className = 'place-map-credit';
+  credit.textContent = 'OpenFreeMap © OpenMapTiles © OpenStreetMap';
+  const lost = doc.createElement('span');
+  lost.className = 'place-map-lost';
+  lost.textContent = '地圖上找不到這個地點';
+  lost.hidden = located.some((place) => place.index === selected);
+  const cards = placeCards(doc, numbered, () => {});
+  numbered.forEach((place, i) => {
+    if (!place.point) cards.children[i].dataset.unlocated = 'true';
+  });
+  showCard(cards, selected, false);
+  host.replaceChildren(mapHost, credit, lost, cards);
+
+  const [lib, style] = await Promise.all([loadMapLibre(), loadStyle(theme), loadMapLibreCss(doc)]);
+  // The card lies 10px above the foot (app.css .place-map-cards).
+  const room = Math.round(cards.offsetHeight + 10);
+  const lonLats = located.map(({ point: [lat, lon] }) => [lon, lat]);
+  const map = new lib.Map({
+    container: mapHost,
+    style: structuredClone(style),
+    interactive: false,
+    attributionControl: false,
+    fadeDuration: 0,
+    localIdeographFontFamily: CJK_FONT,
+    canvasContextAttributes: { preserveDrawingBuffer: true },
+    center: lonLats[0] ?? [120.97, 23.6],
+    zoom: lonLats.length ? 15 : 6.5,
+  });
+  try {
+    // A camera's centre is the middle of the map the card leaves (half the
+    // card's room above the canvas's own middle), so a place there stays in
+    // sight as the map zooms about it.
+    const lift = Math.round(room / 2);
+    const middle = () => [host.clientWidth / 2, host.clientHeight / 2 - lift];
+    const lookAt = (center, zoom) => {
+      map.jumpTo({ center, zoom });
+      map.panBy([0, lift], { duration: 0 });
+    };
+    const target = camera?.place != null ? located.find((place) => place.index === camera.place) : null;
+    if (camera?.center) lookAt(camera.center, camera.zoom);
+    else if (target) lookAt([target.point[1], target.point[0]], camera.zoom ?? 15);
+    else if (lonLats.length > 1) {
+      const span = boundsOf(lonLats);
+      const fit = map.cameraForBounds(span, { padding: { ...FIT_PADDING, bottom: Math.round(cards.offsetHeight + CARD_CLEARANCE) }, maxZoom: CLOSE_ZOOM });
+      if (fit) map.jumpTo(fit);
+    } else if (lonLats.length) lookAt(lonLats[0], 15);
+    if (pan) map.panBy(pan, { duration: 0 });
+    for (const place of located) {
+      const pin = marker(doc, place, () => {});
+      pin.tabIndex = -1;
+      pin.setAttribute('aria-pressed', String(place.index === selected));
+      const wrap = doc.createElement('div');
+      wrap.className = 'place-map-viewer-pin';
+      wrap.append(pin);
+      new lib.Marker({ element: wrap, anchor: 'bottom' }).setLngLat([place.point[1], place.point[0]]).addTo(map);
+    }
+    await new Promise((done) => {
+      const timer = setTimeout(done, DRAW_TIMEOUT_MS);
+      map.once('idle', () => {
+        clearTimeout(timer);
+        done();
+      });
+    });
+    const { lng, lat } = map.unproject(middle());
+    return { camera: { center: [lng, lat], zoom: map.getZoom() }, remove: () => map.remove() };
+  } catch (error) {
+    map.remove();
+    throw error;
+  }
+}
+
 /** The card for a ```map block, or null when it names no place. */
 export function renderPlaceMap(code, doc = document) {
   const places = parsePlaces(code);
