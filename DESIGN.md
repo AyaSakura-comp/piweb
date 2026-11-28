@@ -473,7 +473,9 @@ address begins with (台北市, 東京都; for a comma address, all but its firs
 city/county/state/district layers at once, else by Nominatim when Photon does
 not answer. An address that names no city: within 800 km of what is known of
 two or more other places. A name found elsewhere is another place of that name:
-the street is used, or the place has no pin. The map's code and style load while the
+the street is used, or the place has no pin. An address that is only a city
+or county (「青花驕麻辣鍋 | 台北市」) is not looked up as an address: it would pin the
+place on the city's centre; its name is. The map's code and style load while the
 places are looked up. Now ~1.9 s and ~3.2–3.8 s for those two maps (first
 view, fresh browser). Every answer is kept in this browser (`localStorage`
 `piweb.geocode.v1`, Photon's as `photon:<query>`; a miss is asked again after a

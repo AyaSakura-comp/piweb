@@ -72,7 +72,9 @@ export function parsePlaces(code) {
  * street without its village, then the address as written; a line with two
  * addresses is looked up by the first (Life, 2026-11-28: 「金興玩具二廠 |
  * 嘉義縣民雄鄉興南村3鄰工業一路6之6號、工業五路3號」 found nothing, so its card
- * switched to no pin).
+ * switched to no pin). An address that is only a city or county (「青花驕麻辣鍋 |
+ * 台北市」) is not looked up as one: it would pin the place on the city's centre,
+ * three such places stacked on Taipei's (「這個標錯了」, 2026-11-28); its name is.
  */
 export function placeQueries({ name, address }) {
   const bracket = /[（(]([^）)]*)[）)]/;
@@ -85,7 +87,12 @@ export function placeQueries({ name, address }) {
     .trim();
   const noVillage = street.replace(/([縣市][^縣市]{1,4}?[鄉鎮市區])[^鄉鎮市區\d]{1,4}[村里](?=.)/, '$1');
   const unique = (list) => [...new Set(list.filter(Boolean))];
-  return { names: unique([name, bare, alias]), addresses: unique([street, noVillage, first]), areas: areaQueries(address) };
+  const onlyArea = (query) => CJK_AREA.exec(query)?.[0].length === query.length;
+  return {
+    names: unique([name, bare, alias]),
+    addresses: unique([street, noVillage, first]).filter((query) => !onlyArea(query)),
+    areas: areaQueries(address),
+  };
 }
 
 // The city or county an address begins with (台北市, 嘉義縣, 東京都, 大阪府), after

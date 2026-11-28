@@ -535,13 +535,15 @@ test('with Photon not answering at all, the city is asked of Nominatim before a 
   const places = [
     { name: '詹記麻辣鍋', address: '台北市萬華區西門大世界美食街' },
     { name: '某某鍋物', address: '台北市中正區沒有這條路' },
+    // Only a city: not pinned on the city's centre (three were, stacked).
+    { name: '青花驕麻辣鍋', address: '台北市' },
   ];
   await routeApi(page, reply(`吃的：\n\n${block(places)}`));
   await open(page);
   const card = page.locator('#messages .place-map');
   await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 20_000 });
   await expect(card.locator('.place-map-marker')).toHaveText(['2']);
-  await expect(card.locator('.place-map-card').nth(0)).toHaveAttribute('data-unlocated', 'true');
+  for (const i of [0, 2]) await expect(card.locator('.place-map-card').nth(i)).toHaveAttribute('data-unlocated', 'true');
   expect(lookups.map((l) => l.q)).toEqual(expect.arrayContaining(['詹記麻辣鍋', '某某鍋物', '台北市']));
   expect(errors).toEqual([]);
   for (const name of ['詹記麻辣鍋', '台北市', '某某鍋物']) delete KNOWN[name];
