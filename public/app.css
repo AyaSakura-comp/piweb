@@ -3806,10 +3806,17 @@ html.keyboard-shell .life-edge-hint {
   opacity: 0;
   transition: opacity 240ms ease;
   pointer-events: none;
+  /* A gesture moves and scales it from its corner (place-map.js showShift). */
+  transform-origin: 0 0;
 }
 
 .place-map[data-state='ready'] .place-map-image {
   opacity: 1;
+}
+
+/* A live map, made under the picture while the map is moved, has taken over. */
+.place-map[data-live] .place-map-image {
+  visibility: hidden;
 }
 
 .place-map-pins {
@@ -3877,7 +3884,7 @@ html.keyboard-shell .life-edge-hint {
   opacity: 0.5;
 }
 
-/* A tap opens the map full screen: a quiet expand mark at the top left says so. */
+/* The expand mark at the top left opens the map full screen; a 44px target. */
 .place-map-expand {
   position: absolute;
   top: 8px;
@@ -3892,7 +3899,26 @@ html.keyboard-shell .life-edge-hint {
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
   color: var(--text-2);
-  pointer-events: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.place-map-expand::before {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+
+.place-map-expand:active {
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  color: var(--text-bright);
+}
+
+@media (hover: hover) {
+  .place-map-expand:hover {
+    background: color-mix(in srgb, var(--bg) 92%, transparent);
+    color: var(--text-bright);
+  }
 }
 
 .place-map-expand svg {
@@ -3909,9 +3935,17 @@ html.keyboard-shell .life-edge-hint {
   display: none;
 }
 
+/* The map moves where it is (place-map.js bindMoves): a drag that starts up
+   or down is the conversation's scroll; one that starts sideways, and a
+   pinch, move the map. */
 .place-map[data-state='ready'] .place-map-view {
-  cursor: zoom-in;
+  cursor: grab;
+  touch-action: pan-y;
   -webkit-tap-highlight-color: transparent;
+}
+
+.place-map[data-state='ready'] .place-map-view:active {
+  cursor: grabbing;
 }
 
 .place-map-view:focus-visible {

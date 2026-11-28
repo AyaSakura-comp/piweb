@@ -22,6 +22,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- A place map moves where it is in the transcript: a drag that starts sideways moves it, two fingers pinch it, a double tap zooms in, and a card brought to the front brings its place back into sight; a drag that starts up or down still scrolls the conversation. With a mouse a drag moves it, a double click zooms in, and a trackpad pinch (or ⌘/Ctrl and the wheel) zooms it once it has been moved. It stays a picture until moved and holds one live map at a time, let go (its view kept as the picture) once off screen, another map is moved, the full-screen map opens, the app goes to the background or after 30 s untouched. Full screen is now the expand mark at its top left (a tap on the map is the map's)
 - A place map's pins are flat 2D map pins with the number in the head and the tip on the place (they were numbered dots)
 - A tapped Dashboard pane grows until 140px of its transcript are in sight (was 180px), still to an 80-column line and at least 1.5× its height, never past 60% of the stage: a bit bigger, not the most the others allow
 - The image viewer gives the picture the whole screen: the top bar, arrows and filmstrip lie over it, and a tap on the picture fades them away (another tap brings them back); a double tap still zooms

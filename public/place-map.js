@@ -579,9 +579,13 @@ async function drawOnce(points, width, height, bottom, theme, ratio) {
       });
     });
     const at = lonLats.map((lonLat) => map.project(lonLat));
+    // What the picture's middle shows, and how close: a live map made there
+    // shows the same (`goLive()`).
+    const middle = map.unproject([width / 2, height / 2]);
+    const camera = { center: [middle.lng, middle.lat], zoom: map.getZoom() };
     const blob = await new Promise((done) => map.getCanvas().toBlob(done, 'image/jpeg', 0.9));
     if (!blob) throw new Error('map picture failed');
-    return { url: URL.createObjectURL(blob), at: at.map(({ x, y }) => ({ x, y })) };
+    return { url: URL.createObjectURL(blob), at: at.map(({ x, y }) => ({ x, y })), camera };
   } finally {
     map?.remove();
     host.remove();
@@ -601,6 +605,8 @@ async function draw(card) {
   const want = `${theme}|${width}|${height}|${bottom}`;
   if (state.drawn === want || state.wanted === want) return;
   state.wanted = want;
+  // A theme switch or a new size frames every place again: a live map lets go.
+  if (state.live) await rest(card, { keep: false });
   let result;
   try {
     result = await picture(state.located.map((place) => place.point), width, height, bottom, theme);
@@ -609,14 +615,41 @@ async function draw(card) {
     return;
   }
   if (state.wanted !== want || !card.isConnected) return;
-  state.image.src = result.url;
-  result.at.forEach(({ x, y }, i) => {
-    const marker = state.pins.children[i];
-    marker.style.left = `${x}px`;
-    marker.style.top = `${y}px`;
-  });
+  setStill(state, result, false);
   state.drawn = want;
   card.dataset.state = 'ready';
+}
+
+/**
+ * The picture the map shows: `still` is its image URL, where each pin stands
+ * on it and the camera it was drawn at. `own` when the URL is this card's
+ * alone (a live map's view kept), to let go of when replaced.
+ */
+function setStill(state, still, own) {
+  if (state.ownUrl && state.ownUrl !== still.url) URL.revokeObjectURL(state.ownUrl);
+  state.ownUrl = own ? still.url : null;
+  if (state.image.getAttribute('src') !== still.url) state.image.src = still.url;
+  state.at = still.at;
+  state.camera = still.camera;
+  state.shift = NO_SHIFT;
+  showShift(state);
+}
+
+/** Pins at `at` (CSS px in the map), in the order of the places found. */
+function placePins(state, at) {
+  at.forEach(({ x, y }, i) => {
+    const pin = state.pins.children[i];
+    if (!pin) return;
+    pin.style.left = `${x}px`;
+    pin.style.top = `${y}px`;
+  });
+}
+
+/** The picture as a gesture has moved it, the pins with it (unless a live map holds them). */
+function showShift(state) {
+  const { a, x, y } = state.shift;
+  state.image.style.transform = isUnmoved(state.shift) ? '' : `translate(${x}px, ${y}px) scale(${a})`;
+  if (!state.live?.shown) placePins(state, state.at.map((p) => ({ x: a * p.x + x, y: a * p.y + y })));
 }
 
 // A Dashboard pane resizing, or the theme switching, redraws every drawn map.
@@ -651,7 +684,7 @@ const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: re
  * The place in front: its card is the one shown (scrolled to when `scroll`),
  * its pin stands out. A pin tap and a swipe through the cards both land here.
  */
-function select(card, index, { scroll = false } = {}) {
+function select(card, index, { scroll = false, reveal = false } = {}) {
   const state = states.get(card);
   if (!state) return;
   state.active = index;
@@ -659,6 +692,32 @@ function select(card, index, { scroll = false } = {}) {
   for (const pin of state.pins.children) pin.setAttribute('aria-pressed', String(Number(pin.dataset.index) === index));
   // A place with no pin says so over the map, rather than the map just not changing.
   state.lost.hidden = !state.cards.children[index]?.dataset.unlocated;
+  if (reveal) bringIntoSight(card, index);
+}
+
+/**
+ * A card brought to the front on a map moved away from its place: the map
+ * eases the place into the middle above the cards. (Framing every place, the
+ * picture already shows it, and nothing is made.)
+ */
+function bringIntoSight(card, index) {
+  const state = states.get(card);
+  const i = state.located.findIndex((place) => place.index === index);
+  const pin = state.pins.children[i];
+  if (!pin || card.dataset.state !== 'ready') return;
+  const x = parseFloat(pin.style.left);
+  const y = parseFloat(pin.style.top);
+  const height = state.view.clientHeight;
+  const above = height - state.cards.offsetHeight - CARD_CLEARANCE;
+  if (x >= 14 && x <= state.view.clientWidth - 14 && y >= 40 && y <= above) return;
+  const [lat, lon] = state.located[i].point;
+  const ease = (map) => {
+    map.easeTo({ center: [lon, lat], offset: [0, -(height - above) / 2], duration: reducedMotion() ? 0 : 450 });
+    untouched(card);
+  };
+  const live = goLive(card);
+  if (live.shown) ease(live.map);
+  else live.then = [ease];
 }
 
 async function fill(card) {
@@ -680,7 +739,11 @@ async function fill(card) {
   }
   const doc = card.ownerDocument;
   state.pins.replaceChildren(
-    ...state.located.map((place) => marker(doc, place, (i) => select(card, i, { scroll: true }))),
+    ...state.located.map((place) =>
+      marker(doc, place, (i) => {
+        if (performance.now() - state.movedAt > 300) select(card, i, { scroll: true });
+      }),
+    ),
   );
   select(card, state.active ?? 0);
   await draw(card);
@@ -856,14 +919,403 @@ const PIN_VIEWBOX = '0 0 28 36';
 const PIN_PATH =
   'M14 1C7.4 1 2 6.4 2 13c0 8.4 9.8 19.6 11.2 21.2a1.1 1.1 0 0 0 1.6 0C16.2 32.6 26 21.4 26 13 26 6.4 20.6 1 14 1z';
 
+// ── the map moved where it is ──────────────────────────────────────────────
+//
+// 「我想操作這個，不影響效能下」 (2026-11-28, the map in a reply circled): the
+// map in the transcript moves under the fingers where it is. A drag that starts
+// sideways moves it (then any way it goes), two fingers pinch it, a double tap
+// zooms in; a drag that starts up or down still scrolls the conversation
+// (`touch-action: pan-y`), so a map never traps the transcript. With a mouse a
+// drag moves it, a double click zooms in, the wheel alone scrolls on, and a
+// trackpad pinch (or ⌘/Ctrl and the wheel) zooms a map once it is live.
+//
+// It costs nothing until it is moved. It stays a picture; the first gesture
+// moves the picture itself, at once, while a live MapLibre map is made under
+// it (`interactive: false`: these gestures drive it), which takes over between
+// gestures once it shows the same view. One live map at a time, and only while
+// it is used: off screen, another map moved, the full-screen map opened, the app
+// in the background or 30 s untouched, its view is kept as the picture and the
+// WebGL map let go.
+
+const MIN_ZOOM = 2;
+const MAX_ZOOM = 19;
+const LIVE_IDLE_MS = 30_000;
+const DOUBLE_TAP_MS = 300;
+/** How far a gesture has moved what is on screen: p → a·p + (x, y), CSS px. */
+const NO_SHIFT = Object.freeze({ a: 1, x: 0, y: 0 });
+const isUnmoved = (shift) => shift.a === 1 && !shift.x && !shift.y;
+/** `outer` after `inner`. */
+const compose = (outer, inner) => ({
+  a: outer.a * inner.a,
+  x: outer.a * inner.x + outer.x,
+  y: outer.a * inner.y + outer.y,
+});
+/** Scaled by `a` about `p`, then `p` carried to `q`. */
+const shiftBetween = (p, q, a = 1) => ({ a, x: q.x - a * p.x, y: q.y - a * p.y });
+
+/** A live map moved as `shift` moves what is on screen. */
+function moveMap(map, { a, x, y }) {
+  const box = map.getContainer();
+  const center = map.unproject([(box.clientWidth / 2 - x) / a, (box.clientHeight / 2 - y) / a]);
+  map.jumpTo({ center, zoom: map.getZoom() + Math.log2(a) });
+}
+
+const pinsOn = (map, state) =>
+  state.located.map(({ point: [lat, lon] }) => {
+    const { x, y } = map.project([lon, lat]);
+    return { x, y };
+  });
+
+/** Resolves on `event`, or after `ms` whatever happens. */
+const settled = (map, event, ms) =>
+  new Promise((done) => {
+    const timer = setTimeout(done, ms);
+    map.once(event, () => {
+      clearTimeout(timer);
+      done();
+    });
+  });
+
+let liveCard = null;
+let liveObserver = null;
+let hiddenWatched = false;
+
+/** The card's live map, made (under its picture) if it has none; any other lets go. */
+function goLive(card) {
+  const state = states.get(card);
+  if (state.live) return state.live;
+  if (liveCard && liveCard !== card) void rest(liveCard);
+  liveCard = card;
+  const doc = card.ownerDocument;
+  const host = doc.createElement('div');
+  host.className = 'place-map-live';
+  // Inline: MapLibre's own stylesheet makes its container `position: relative`.
+  host.style.cssText = 'position:absolute;inset:0';
+  state.view.prepend(host);
+  const live = { map: null, host, shown: false, idle: 0, then: [] };
+  state.live = live;
+  liveObserver ??= new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      const owner = entry.target.closest('.place-map');
+      if (!entry.isIntersecting && owner) void rest(owner);
+    }
+  });
+  liveObserver.observe(state.view);
+  state.view.addEventListener('wheel', state.onWheel, { passive: false });
+  if (!hiddenWatched) {
+    hiddenWatched = true;
+    doc.addEventListener('visibilitychange', () => {
+      if (doc.hidden && liveCard) void rest(liveCard);
+    });
+  }
+  untouched(card);
+  void (async () => {
+    const [lib, style] = await Promise.all([loadMapLibre(), loadStyle(themeNow()), loadMapLibreCss(doc)]);
+    if (state.live !== live) return;
+    live.map = new lib.Map({
+      container: host,
+      style: structuredClone(style),
+      interactive: false,
+      attributionControl: false,
+      fadeDuration: 0,
+      localIdeographFontFamily: CJK_FONT,
+      center: state.camera.center,
+      zoom: state.camera.zoom,
+      minZoom: MIN_ZOOM,
+      maxZoom: MAX_ZOOM,
+    });
+    live.map.on('move', () => {
+      if (live.shown) placePins(state, pinsOn(live.map, state));
+    });
+    await settled(live.map, 'load', DRAW_TIMEOUT_MS);
+    await handOver(card);
+  })().catch(() => {
+    if (state.live === live) void rest(card, { keep: false });
+  });
+  return live;
+}
+
+/**
+ * The live map takes over from the picture, between gestures, once it shows
+ * what the picture shows.
+ */
+async function handOver(card) {
+  const state = states.get(card);
+  const live = state.live;
+  while (live?.map && state.live === live && !live.shown && !state.gesture) {
+    const shift = state.shift;
+    live.map.jumpTo({ center: state.camera.center, zoom: state.camera.zoom });
+    moveMap(live.map, shift);
+    await settled(live.map, 'idle', 1500);
+    if (state.live !== live || live.shown || state.gesture || state.shift !== shift) continue;
+    live.shown = true;
+    card.dataset.live = 'true';
+    state.shift = NO_SHIFT;
+    state.image.style.transform = '';
+    placePins(state, pinsOn(live.map, state));
+    for (const run of live.then.splice(0)) run(live.map);
+  }
+}
+
+/** Another 30 s before an untouched live map lets go. */
+function untouched(card) {
+  const live = states.get(card)?.live;
+  if (!live) return;
+  clearTimeout(live.idle);
+  live.idle = setTimeout(() => void rest(card), LIVE_IDLE_MS);
+}
+
+/**
+ * The live map lets go: its view is kept as the picture (unless `keep` is
+ * false: then the picture it took over from), and the WebGL map is removed.
+ */
+async function rest(card, { keep = true } = {}) {
+  const state = states.get(card);
+  const live = state?.live;
+  if (!live) return;
+  state.live = null;
+  if (liveCard === card) liveCard = null;
+  clearTimeout(live.idle);
+  liveObserver?.unobserve(state.view);
+  state.view.removeEventListener('wheel', state.onWheel, { passive: false });
+  const { map } = live;
+  if (keep && live.shown && card.isConnected) {
+    state.resting = true;
+    try {
+      map.stop();
+      // Drawn and read in one task: the canvas keeps no drawing buffer.
+      map.redraw();
+      const blob = new Promise((done) => map.getCanvas().toBlob(done, 'image/jpeg', 0.9));
+      const at = pinsOn(map, state);
+      const middle = map.unproject([state.view.clientWidth / 2, state.view.clientHeight / 2]);
+      const camera = { center: [middle.lng, middle.lat], zoom: map.getZoom() };
+      const image = await blob;
+      if (image && card.isConnected) {
+        const url = URL.createObjectURL(image);
+        state.image.src = url;
+        await state.image.decode().catch(() => {});
+        setStill(state, { url, at, camera }, true);
+      }
+    } catch {
+      // The picture it took over from stays.
+    }
+    state.resting = false;
+  }
+  state.shift = NO_SHIFT;
+  delete card.dataset.live;
+  showShift(state);
+  map?.remove();
+  live.host.remove();
+}
+
+/** Fingers, a mouse and a trackpad on the map in the transcript. */
+function bindMoves(card) {
+  const state = states.get(card);
+  const { view } = state;
+  const pointers = new Map();
+  let gesture = null;
+  let lastTap = null;
+  let pending = NO_SHIFT;
+  let frame = 0;
+  let tween = 0;
+  let wheelEnd = 0;
+
+  const local = (event) => {
+    const box = view.getBoundingClientRect();
+    // A Dashboard pane may be drawn scaled: map pixels are the view's own.
+    const scale = box.width / (view.offsetWidth || box.width) || 1;
+    return { x: (event.clientX - box.left) / scale, y: (event.clientY - box.top) / scale };
+  };
+  const measure = () => {
+    const [p, q] = pointers.values();
+    if (!q) return { mid: p, dist: 0 };
+    return { mid: { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }, dist: Math.hypot(p.x - q.x, p.y - q.y) };
+  };
+  const zoomNow = () =>
+    (state.live?.shown ? state.live.map.getZoom() : state.camera.zoom + Math.log2(state.shift.a)) + Math.log2(pending.a);
+  /** `a`, held to the zoom range. */
+  const within = (a) => {
+    const zoom = zoomNow();
+    return 2 ** (Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom + Math.log2(a))) - zoom);
+  };
+  const flush = () => {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    const step = pending;
+    pending = NO_SHIFT;
+    if (isUnmoved(step)) return;
+    if (state.live?.shown) moveMap(state.live.map, step);
+    else {
+      state.shift = compose(step, state.shift);
+      showShift(state);
+    }
+  };
+  const push = (step) => {
+    pending = compose(step, pending);
+    frame ||= requestAnimationFrame(flush);
+  };
+  /** A gesture is over: the live map takes over if it has not yet, and lets go in 30 s. */
+  const done = () => {
+    state.gesture = pointers.size > 0;
+    if (state.gesture) return;
+    untouched(card);
+    if (state.live && !state.live.shown) void handOver(card);
+  };
+  const stopTween = () => {
+    cancelAnimationFrame(tween);
+    tween = 0;
+  };
+
+  const begin = () => {
+    gesture.moving = true;
+    // A mouse drag goes on outside the map. (Not from the press: a click on a
+    // pin would then land on the map instead.)
+    if (gesture.mouse) view.setPointerCapture?.(gesture.id);
+    goLive(card);
+  };
+
+  /** Twice as close about `p`, eased: the live map, or the picture till it takes over. */
+  const zoomIn = (p) => {
+    const a = within(2);
+    if (a === 1) return;
+    const live = goLive(card);
+    const ms = reducedMotion() ? 0 : 260;
+    if (live.shown) {
+      live.map.easeTo({ zoom: live.map.getZoom() + Math.log2(a), around: live.map.unproject([p.x, p.y]), duration: ms });
+      untouched(card);
+      return;
+    }
+    const base = state.shift;
+    const start = performance.now();
+    state.gesture = true;
+    const step = (now) => {
+      const t = ms ? Math.min(1, (now - start) / ms) : 1;
+      state.shift = compose(shiftBetween(p, p, a ** (1 - (1 - t) ** 3)), base);
+      showShift(state);
+      if (t < 1) tween = requestAnimationFrame(step);
+      else {
+        tween = 0;
+        done();
+      }
+    };
+    tween = requestAnimationFrame(step);
+  };
+
+  /** A finger let go while moving glides on a little, as MapLibre's own drag does. */
+  const glide = (samples, now) => {
+    const live = state.live;
+    const recent = samples.filter((sample) => now - sample.t <= 100);
+    if (!live?.shown || reducedMotion() || recent.length < 2) return;
+    const [first, last] = [recent[0], recent.at(-1)];
+    const ms = last.t - first.t;
+    if (ms <= 0) return;
+    // MapLibre's inertia: linearity 0.3, at most 1400 px/s, slowing 2500 px/s².
+    let vx = ((last.x - first.x) / ms) * 1000 * 0.3;
+    let vy = ((last.y - first.y) / ms) * 1000 * 0.3;
+    const speed = Math.hypot(vx, vy);
+    if (speed < 20) return;
+    if (speed > 1400) [vx, vy] = [(vx * 1400) / speed, (vy * 1400) / speed];
+    const seconds = Math.min(speed, 1400) / (2500 * 0.3);
+    live.map.panBy([(-vx * seconds) / 2, (-vy * seconds) / 2], {
+      duration: seconds * 1000,
+      easing: (t) => 1 - (1 - t) ** 3,
+    });
+  };
+
+  view.addEventListener('pointerdown', (event) => {
+    if (card.dataset.state !== 'ready' || state.resting || pointers.size >= 2) return;
+    // The expand mark opens the map full screen. (A pin moves with the map
+    // like the rest of it; only a tap on it picks its place.)
+    if (event.target.closest('.place-map-expand')) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    stopTween();
+    state.live?.map?.stop();
+    pointers.set(event.pointerId, local(event));
+    state.gesture = true;
+    if (pointers.size === 1) {
+      gesture = { id: event.pointerId, start: local(event), moving: false, mouse: event.pointerType === 'mouse', samples: [] };
+    } else begin(); // a second finger: a pinch moves the map at once
+    gesture.prev = measure();
+  });
+
+  view.addEventListener('pointermove', (event) => {
+    if (!gesture || !pointers.has(event.pointerId)) return;
+    const p = local(event);
+    pointers.set(event.pointerId, p);
+    if (!gesture.moving) {
+      const dx = p.x - gesture.start.x;
+      const dy = p.y - gesture.start.y;
+      // Up or down is the conversation's (the browser scrolls it and cancels this pointer).
+      const sideways = gesture.mouse ? Math.hypot(dx, dy) > 3 : Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.2;
+      if (!sideways) return;
+      begin();
+    }
+    const now = measure();
+    const { prev } = gesture;
+    const a = prev.dist && now.dist ? within(now.dist / prev.dist) : 1;
+    push(shiftBetween(prev.mid, now.mid, a));
+    gesture.prev = now;
+    gesture.samples.push({ t: event.timeStamp, x: now.mid.x, y: now.mid.y });
+    if (gesture.samples.length > 12) gesture.samples.shift();
+  });
+
+  const lift = (event) => {
+    if (!pointers.has(event.pointerId)) return;
+    pointers.delete(event.pointerId);
+    if (pointers.size) {
+      // One finger of a pinch lifted: the other carries on from where it is.
+      gesture.prev = measure();
+      gesture.samples = [];
+      return;
+    }
+    const ended = gesture;
+    gesture = null;
+    flush();
+    // The click a mouse sends after a drag is not a pin's tap.
+    if (ended.moving) state.movedAt = event.timeStamp;
+    if (ended.moving) {
+      if (event.type === 'pointerup') glide(ended.samples, event.timeStamp);
+    } else if (event.type === 'pointerup') {
+      const p = local(event);
+      const double = lastTap && event.timeStamp - lastTap.t < DOUBLE_TAP_MS && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 30;
+      lastTap = double ? null : { t: event.timeStamp, ...p };
+      if (double) zoomIn(p);
+    }
+    if (!tween) done();
+  };
+  view.addEventListener('pointerup', lift);
+  view.addEventListener('pointercancel', lift);
+
+  // The wheel alone scrolls the conversation; a trackpad pinch (or ⌘/Ctrl)
+  // zooms a live map. Listened to only while the map is live (goLive, rest):
+  // a wheel listener that may cancel makes a scroll over it wait for the main
+  // thread (DESIGN.md "Scrolling at the display's rate").
+  state.onWheel = (event) => {
+    if ((!event.ctrlKey && !event.metaKey) || card.dataset.state !== 'ready' || state.resting) return;
+    event.preventDefault();
+    stopTween();
+    goLive(card);
+    state.gesture = true;
+    const p = local(event);
+    push(shiftBetween(p, p, within(2 ** (-event.deltaY * (event.deltaMode === 1 ? 0.05 : 0.01)))));
+    clearTimeout(wheelEnd);
+    wheelEnd = setTimeout(() => {
+      flush();
+      done();
+    }, 200);
+  };
+
+  // A finger on the map is the map's: not the drawer's or Life's edge swipe,
+  // nor a Dashboard pane's pinch.
+  view.addEventListener('touchstart', (event) => event.stopPropagation(), { passive: true });
+}
+
 // ── the map in your fingers ────────────────────────────────────────────────
 //
-// 「想要手指可以自由操作地圖」 (2026-11-28). In the transcript the map stays a
-// picture (a finger on it still scrolls the transcript, and no WebGL map is
-// held per reply); a tap opens it full screen as a live map: one finger pans,
-// two pinch, the cards and pins work as in the transcript and a card in front
-// brings its place to the middle. Closed with ✕ or Escape; the live map is
-// thrown away. One at a time.
+// 「想要手指可以自由操作地圖」 (2026-11-28). The expand mark at a map's top left
+// opens it full screen as a live map: one finger pans, two pinch, the cards and
+// pins work as in the transcript and a card in front brings its place to the
+// middle. Closed with ✕ or Escape; the live map is thrown away. One at a time.
 
 let viewer = null;
 
@@ -887,6 +1339,8 @@ function loadMapLibreCss(doc) {
 export async function openPlaceMapViewer(card) {
   const state = states.get(card);
   if (viewer || !state?.located.length) return;
+  // One live map at a time: the one moved in the transcript lets go.
+  if (liveCard) void rest(liveCard);
   const doc = card.ownerDocument;
   const overlay = doc.createElement('div');
   overlay.className = 'place-map-viewer';
@@ -1122,25 +1576,50 @@ export function renderPlaceMap(code, doc = document) {
   lost.textContent = '地圖上找不到這個地點';
   lost.hidden = true;
   view.append(image, pins, credit, expand, lost);
-  // A tap opens the map full screen, where fingers move it.
+  // The map moves where it is (bindMoves); the expand mark, or Enter, opens it
+  // full screen. A tap elsewhere on it is the map's, not the transcript's.
   const open = (event) => {
-    if (card.dataset.state !== 'ready') return;
     event.preventDefault();
+    if (card.dataset.state !== 'ready') return;
     event.stopPropagation();
     void openPlaceMapViewer(card);
   };
-  view.addEventListener('click', open);
+  view.addEventListener('click', (event) => {
+    if (event.target.closest('.place-map-expand')) open(event);
+    else event.preventDefault();
+  });
   view.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') open(event);
   });
 
   const cards = placeCards(doc, places, (i) => {
-    if (card.dataset.state !== 'list' && i !== states.get(card).active) select(card, i);
+    if (card.dataset.state !== 'list' && i !== states.get(card).active) select(card, i, { reveal: true });
   });
 
   card.append(view, cards);
-  states.set(card, { places, view, image, pins, cards, lost, located: [], active: 0 });
+  states.set(card, {
+    places,
+    view,
+    image,
+    pins,
+    cards,
+    lost,
+    located: [],
+    active: 0,
+    // The picture shown: where its pins stand, the camera it was drawn at,
+    // and how far a gesture has moved it.
+    at: [],
+    camera: null,
+    shift: NO_SHIFT,
+    ownUrl: null,
+    live: null,
+    gesture: false,
+    resting: false,
+    movedAt: -Infinity,
+    onWheel: null,
+  });
   cards.firstElementChild.dataset.active = 'true';
+  bindMoves(card);
   whenShown(card, () => void fill(card));
   return card;
 }

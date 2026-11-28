@@ -423,8 +423,41 @@ alike). The frame is 14px-rounded with a 1px `--border`, at most 560px wide.
   (or no map can be drawn) the cards stand alone one under another, hairline
   between, on `--bg-alt`.
 
-**Full screen** (「想要手指可以自由操作地圖」, 2026-11-28): a tap on the map (a
-quiet 28px frosted expand mark at its top left says so) opens it as a live map
+**Moved where it is** (「我想操作這個，不影響效能下」, 2026-11-28, the map in a
+reply circled): the map in the transcript moves under the fingers in place
+(`bindMoves()`). A drag that starts sideways moves it (then any way it goes),
+two fingers pinch it about their middle, a double tap zooms in twice as close;
+a drag that starts up or down still scrolls the conversation
+(`touch-action: pan-y`), so a map never traps the transcript. A finger on a
+pin moves the map like the rest of it; only a tap picks the place. With a
+mouse a drag moves it, a double click zooms in, the wheel alone scrolls on, and
+once the map is live (moved) a trackpad pinch (or ⌘/Ctrl and the wheel) zooms
+it: its wheel listener, which must be able to cancel, is there only while the
+map is live (as are MapLibre's own on its map), so a resting map never holds a
+scroll for the main thread (its pointer listeners never hold one, its
+`touchstart` is passive). Zoom stays within 2–19. A card brought to the front
+whose place is out of sight (above the cards, 14px in from the sides, 40px
+from the top) eases it into the middle above the cards (450ms; reduced motion
+jumps); a map framing every place makes nothing. Its touches stop at the map,
+so the drawer and Life edge swipes and a Dashboard pane's pinch never start
+from it, and a tap on it is not the transcript's tap for full-screen reading.
+
+It costs nothing until moved: it stays the picture, and the first gesture
+moves the picture itself at once (the pins with it, the map's land colour
+where it has no picture yet) while a live MapLibre map is made beneath it,
+`interactive: false` (these gestures drive it, a release glides on as
+MapLibre's own drag does). Between gestures, once that map shows the same view,
+it takes over (~0.5 s on a desktop with OpenFreeMap; the two line up road for
+road). One live map at a time, and only while used: off screen (an
+IntersectionObserver), another map moved, the full-screen map opened, the app
+in the background or 30 s untouched, its view is kept as the picture (drawn
+and read in one task, so the canvas keeps no drawing buffer) and the WebGL map
+is removed; scrolled back, the map is where it was left. A theme switch or a
+new size frames every place again.
+
+**Full screen** (「想要手指可以自由操作地圖」, 2026-11-28): the expand mark at the
+map's top left (a 28px frosted circle, a 44px target; Enter on the focused map
+too) opens it as a live map
 over everything (`openPlaceMapViewer()`, z-index 110, the map's own background):
 one finger pans, two pinch, no rotation or tilt. The same pins and cards lie
 over it (cards at the foot above the safe area, at most 600px wide); a card in
@@ -433,7 +466,8 @@ frosted circle at the top right, as the table and diagram viewers close there;
 the credit chip moves to the top left. Escape or ✕ closes it and the live map
 is thrown away; only one is open at a time. Its touches stop at the overlay, so
 the drawer and Life edge swipes never start from it. The tap is not the
-transcript's full-screen-reading tap (the map is `role="button"`).
+transcript's full-screen-reading tap (the map is `role="button"`); a map moved
+in the transcript lets go of its live map as this one opens.
 
 **In Discord** (「我想要讓discord 也可以操作…操作地圖」, 2026-11-28): piscord
 posts a ```map block as a still drawn by `placeMapStill()` on its snapshot page
@@ -446,12 +480,11 @@ it. The buttons that move it, and the link to the live map, are piscord's
 (`src/live-page/place-map.ts`).
 
 The cards show at once; the map area says 定位中… until the pins are placed,
-then fades in (240ms). In the transcript the map is not interactive: it is drawn off screen by
+then fades in (240ms). In the transcript the map is drawn off screen by
 MapLibre (`public/vendor/maplibre-gl-6.17.0/`, loaded only when a reply has a
 map), kept as a picture and the WebGL map thrown away, one at a time, so a long
-transcript never runs out of WebGL contexts and a finger on the map still
-scrolls the transcript. It is redrawn when the theme switches or its size
-changes.
+transcript never runs out of WebGL contexts; only a map being moved holds a
+live one (above). It is redrawn when the theme switches or its size changes.
 
 Places are found from the browser by two OpenStreetMap lookups side by side
 (「那個地圖要載入好久」, 2026-11-28: two factories took 8.8 s, 7.7 s of it one
