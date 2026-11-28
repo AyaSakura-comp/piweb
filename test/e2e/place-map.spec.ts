@@ -37,6 +37,14 @@ const KNOWN: Record<string, [number, number]> = {
   總爺藝文中心: [23.186, 120.269],
   '臺南市中西區民族路二段': [22.997, 120.201],
 };
+// Photon's cities and counties (asked with layer=city…): where an address is.
+const PHOTON_AREAS: Record<string, { at: [number, number]; type: string }> = {
+  嘉義縣: { at: [23.459, 120.293], type: 'county' },
+  臺南市: { at: [22.991, 120.185], type: 'city' },
+  台北市: { at: [25.0375, 121.5637], type: 'city' },
+};
+/** Photon is down for these names (a 503), or for everything (`*`), as it was once on a phone. */
+const PHOTON_DOWN = new Set<string>();
 const PLACES = [
   { name: '中埔穀倉農創園區', address: '嘉義縣中埔鄉頂山門36號' },
   { name: '總爺藝文中心', address: '臺南市麻豆區南勢里總爺5號' },
@@ -64,22 +72,42 @@ const directionsUrl = (p: { name: string; address: string }) =>
 async function fakeServices(page: Page) {
   const lookups: Array<{ q: string; at: number }> = [];
   const photon: Array<{ q: string; at: number }> = [];
+  const areas: Array<{ q: string; layers: string[] }> = [];
   const styles: string[] = [];
   await page.context().route('https://photon.komoot.io/**', (route) => {
-    const q = new URL(route.request().url()).searchParams.get('q') ?? '';
+    const params = new URL(route.request().url()).searchParams;
+    const q = params.get('q') ?? '';
+    const layers = params.getAll('layer');
+    const headers = { 'access-control-allow-origin': '*' };
+    const feature = ([lat, lon]: [number, number], properties: object) => ({
+      type: 'Feature',
+      geometry: { type: 'Point', coordinates: [lon, lat] },
+      properties,
+    });
+    if (PHOTON_DOWN.has('*')) return route.fulfill({ status: 503, body: 'busy', headers });
+    if (layers.length) {
+      areas.push({ q, layers });
+      const area = PHOTON_AREAS[q];
+      return route.fulfill({
+        json: { type: 'FeatureCollection', features: area ? [feature(area.at, { name: q, type: area.type })] : [] },
+        headers,
+      });
+    }
     photon.push({ q, at: Date.now() });
+    if (PHOTON_DOWN.has(q)) return route.fulfill({ status: 503, body: 'busy', headers });
     const hit = PHOTON_KNOWN[q];
     return route.fulfill({
-      json: { type: 'FeatureCollection', features: hit ? [{ type: 'Feature', geometry: { type: 'Point', coordinates: [hit[1], hit[0]] }, properties: { name: q } }] : [] },
-      headers: { 'access-control-allow-origin': '*' },
+      json: { type: 'FeatureCollection', features: hit ? [feature(hit, { name: q })] : [] },
+      headers,
     });
   });
   await page.context().route('https://nominatim.openstreetmap.org/**', (route) => {
     const q = new URL(route.request().url()).searchParams.get('q') ?? '';
     lookups.push({ q, at: Date.now() });
     const hit = KNOWN[q];
+    const addresstype = /縣$/.test(q) ? 'county' : /市$/.test(q) ? 'city' : 'shop';
     return route.fulfill({
-      json: hit ? [{ lat: String(hit[0]), lon: String(hit[1]), display_name: q }] : [],
+      json: hit ? [{ lat: String(hit[0]), lon: String(hit[1]), display_name: q, addresstype }] : [],
       headers: { 'access-control-allow-origin': '*' },
     });
   });
@@ -94,7 +122,7 @@ async function fakeServices(page: Page) {
   await page.context().route('https://www.google.com/maps/**', (route) =>
     route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<title>Google Maps</title>' }),
   );
-  return { lookups, photon, styles };
+  return { lookups, photon, areas, styles };
 }
 
 async function routeApi(page: Page, events: unknown[], ssePort?: number) {
@@ -171,7 +199,7 @@ const inFront = (page: Page) =>
 test('a reply\'s places are numbered pins on one map with a card each over its foot', async ({ page }, info) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  const { lookups, photon, styles } = await fakeServices(page);
+  const { lookups, photon, areas, styles } = await fakeServices(page);
   await routeApi(page, reply(REPLY));
   await open(page);
 
@@ -198,6 +226,10 @@ test('a reply\'s places are numbered pins on one map with a card each over its f
   expect(asked).toContain('臺南市中西區民族路二段');
   for (const q of ['中埔穀倉農創園區', '總爺藝文中心', '府城市集', '臺南市中西區民族路二段76號']) expect(asked).not.toContain(q);
   for (let i = 1; i < lookups.length; i++) expect(lookups[i].at - lookups[i - 1].at).toBeGreaterThanOrEqual(1000);
+  // 「這個標錯了」: each address's county or city is asked of Photon too, as a
+  // city, county, state or district only, so a name is pinned only near it.
+  expect([...new Set(areas.map((a) => a.q))].sort()).toEqual(['嘉義縣', '臺南市']);
+  for (const { layers } of areas) expect(layers.sort()).toEqual(['city', 'county', 'district', 'state']);
 
   // Three pins, numbered as the cards, inside the frame and clear of the cards
   // over its foot, north above south and east right of west, as the places lie.
@@ -452,6 +484,70 @@ test('a place found nowhere keeps its row without a pin; none found leaves the l
   expect(asked).not.toContain('總爺藝文中心'); // Photon knew it
 });
 
+// Life, 2026-11-28 (「這個標錯了」, a phone screenshot): Taipei hot-pot places,
+// and 「詹記麻辣鍋 | 台北市萬華區西門大世界美食街」 pinned in San Francisco. Photon
+// had not answered for it, Nominatim knew no such street, and Nominatim's name
+// search found a memorial in San Francisco's Chinatown; the map spread over the
+// world. A name found far from its address's city is another place of that
+// name: the street is used, or no pin.
+test('a name found far from where its address is gets no pin there', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const { lookups } = await fakeServices(page);
+  PHOTON_KNOWN['赤崁樓'] = [22.9975, 120.2025];
+  PHOTON_KNOWN['同名小吃'] = [34.6937, 135.5023]; // one in Osaka
+  PHOTON_KNOWN['只有名字'] = [37.7749, -122.4194]; // one in San Francisco
+  PHOTON_DOWN.add('詹記麻辣鍋');
+  KNOWN['詹記麻辣鍋'] = [37.7919637, -122.405249]; // the memorial
+  const places = [
+    { name: '赤崁樓', address: '臺南市中西區民族路二段212號' },
+    { name: '詹記麻辣鍋', address: '台北市萬華區西門大世界美食街' },
+    { name: '同名小吃', address: '臺南市中西區民族路二段' },
+    { name: '只有名字', address: '' },
+  ];
+  await routeApi(page, reply(`吃的：\n\n${block(places)}`));
+  await open(page);
+  const card = page.locator('#messages .place-map');
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 20_000 });
+  // San Francisco was asked (Photon was down) and not taken; Osaka's 同名小吃
+  // gave way to its street; a name with no address is not taken far from the
+  // other places' cities.
+  expect(lookups.map((l) => l.q)).toContain('詹記麻辣鍋');
+  await expect(card.locator('.place-map-marker')).toHaveText(['1', '3']);
+  for (const i of [1, 3]) await expect(card.locator('.place-map-card').nth(i)).toHaveAttribute('data-unlocated', 'true');
+  // Both pins in Tainan, 同名小吃 on its street: the map is of a street, not of the world.
+  const points = await page.evaluate(async (list) => (await import('/place-map.js')).locateAll(list), places);
+  expect(points).toEqual([[22.9975, 120.2025], null, [22.997, 120.201], null]);
+  expect(errors).toEqual([]);
+  for (const name of ['赤崁樓', '同名小吃', '只有名字']) delete PHOTON_KNOWN[name];
+  delete KNOWN['詹記麻辣鍋'];
+  PHOTON_DOWN.clear();
+});
+
+test('with Photon not answering at all, the city is asked of Nominatim before a name is taken', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const { lookups } = await fakeServices(page);
+  PHOTON_DOWN.add('*');
+  KNOWN['詹記麻辣鍋'] = [37.7919637, -122.405249]; // the memorial in San Francisco
+  KNOWN['台北市'] = [25.0375, 121.5637];
+  KNOWN['某某鍋物'] = [25.0478, 121.5170]; // by Taipei Main Station
+  const places = [
+    { name: '詹記麻辣鍋', address: '台北市萬華區西門大世界美食街' },
+    { name: '某某鍋物', address: '台北市中正區沒有這條路' },
+  ];
+  await routeApi(page, reply(`吃的：\n\n${block(places)}`));
+  await open(page);
+  const card = page.locator('#messages .place-map');
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 20_000 });
+  await expect(card.locator('.place-map-marker')).toHaveText(['2']);
+  await expect(card.locator('.place-map-card').nth(0)).toHaveAttribute('data-unlocated', 'true');
+  expect(lookups.map((l) => l.q)).toEqual(expect.arrayContaining(['詹記麻辣鍋', '某某鍋物', '台北市']));
+  expect(errors).toEqual([]);
+  for (const name of ['詹記麻辣鍋', '台北市', '某某鍋物']) delete KNOWN[name];
+  PHOTON_DOWN.clear();
+});
+
 test.describe('a streaming reply', () => {
   let server: Server;
   let port = 0;
@@ -476,7 +572,7 @@ test.describe('a streaming reply', () => {
   test('looks up only the places as written, never a half-written line', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    const { lookups, photon } = await fakeServices(page);
+    const { lookups, photon, areas } = await fakeServices(page);
     await routeApi(page, reply(REPLY).slice(0, 1), port);
     await open(page);
     await expect.poll(() => clients.length).toBeGreaterThan(0);
@@ -498,7 +594,7 @@ test.describe('a streaming reply', () => {
     await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
     await expect(card.locator('.place-map-marker')).toHaveText(['1', '2', '3']);
     const whole = new Set(PLACES.flatMap((p) => Object.values(placeQueries(p)).flat()));
-    for (const { q } of [...lookups, ...photon]) expect(whole.has(q), q).toBe(true);
+    for (const { q } of [...lookups, ...photon, ...areas]) expect(whole.has(q), q).toBe(true);
     expect(errors).toEqual([]);
   });
 });

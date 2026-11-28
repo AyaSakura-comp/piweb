@@ -463,7 +463,17 @@ streets meanwhile (the street without house number or 鄰, then without its
 village, then the address as written; the first address when a line holds
 several; OpenStreetMap rarely has Taiwan's house numbers), then the names
 Photon did not know; a place Photon has found leaves its queue, and a name
-Photon found wins over a street. The map's code and style load while the
+Photon found wins over a street. A name lookup finds whatever in the world
+bears that name (「這個標錯了」, 2026-11-28: 詹記麻辣鍋 in 台北市萬華區 was pinned at
+a memorial in San Francisco that Nominatim's name search found while Photon
+did not answer, and the map spread over the world), so a place found by its
+name counts only near where its address is: within 80 km of the city its
+address begins with (台北市, 東京都; for a comma address, all but its first part),
+150 km of a county, 600 km of a state or province, looked up by Photon's
+city/county/state/district layers at once, else by Nominatim when Photon does
+not answer. An address that names no city: within 800 km of what is known of
+two or more other places. A name found elsewhere is another place of that name:
+the street is used, or the place has no pin. The map's code and style load while the
 places are looked up. Now ~1.9 s and ~3.2–3.8 s for those two maps (first
 view, fresh browser). Every answer is kept in this browser (`localStorage`
 `piweb.geocode.v1`, Photon's as `photon:<query>`; a miss is asked again after a

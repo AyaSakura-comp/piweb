@@ -85,7 +85,24 @@ export function placeQueries({ name, address }) {
     .trim();
   const noVillage = street.replace(/([縣市][^縣市]{1,4}?[鄉鎮市區])[^鄉鎮市區\d]{1,4}[村里](?=.)/, '$1');
   const unique = (list) => [...new Set(list.filter(Boolean))];
-  return { names: unique([name, bare, alias]), addresses: unique([street, noVillage, first]) };
+  return { names: unique([name, bare, alias]), addresses: unique([street, noVillage, first]), areas: areaQueries(address) };
+}
+
+// The city or county an address begins with (台北市, 嘉義縣, 東京都, 大阪府), after
+// any postcode or country; 道 only as 北海道, since 市民大道 is a street.
+const CJK_AREA = /^(?:〒?\s*[\d-]{3,8}\s*)?(?:(?:中華民國|台灣|臺灣|日本|中國|中国)\s*)?(北海道|[^\s\d,，、]{1,4}?[縣县市都府県省])/;
+
+/**
+ * What to look an address's city or county up by: the CJK one it begins with
+ * (and as 臺, OpenStreetMap's Taiwan spelling: it knows 台北市 but not 台中市), or
+ * all but the first part of a comma-separated one (`1 Ferry Building, San
+ * Francisco, CA` → `San Francisco, CA`). None when it names neither.
+ */
+function areaQueries(address) {
+  const cjk = CJK_AREA.exec(address)?.[1];
+  if (cjk) return [...new Set([cjk, cjk.replace(/台/g, '臺')])];
+  const parts = address.split(',').map((part) => part.trim()).filter(Boolean);
+  return parts.length >= 2 ? [parts.slice(1).join(', ')] : [];
 }
 
 /** The place in Google Maps (opens the app where there is one). */
@@ -159,12 +176,12 @@ function cached(key) {
   return undefined;
 }
 
-/** [lat, lon] for a query from Nominatim, or null; one request at a time, a second apart. */
-export function geocode(query, skip = () => false) {
-  const known = cached(query);
+/** Nominatim's answer for `query`, kept under `key`; one request at a time, a second apart. */
+function nominatim(key, query, read, skip = () => false) {
+  const known = cached(key);
   if (known !== undefined) return Promise.resolve(known);
   const run = queue.then(async () => {
-    const again = cached(query);
+    const again = cached(key);
     if (again !== undefined) return again;
     if (skip()) return null; // found meanwhile by name: no request
     await wait(Math.max(0, lastRequestAt + GEOCODE_GAP_MS - Date.now()));
@@ -172,13 +189,18 @@ export function geocode(query, skip = () => false) {
     lastRequestAt = Date.now();
     const lang = globalThis.navigator?.language || 'zh-TW';
     return lookup(
-      query,
+      key,
       `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=${encodeURIComponent(lang)}&q=${encodeURIComponent(query)}`,
-      ([first]) => (first ? [Number(first.lat), Number(first.lon)] : null),
+      ([first] = []) => (first ? read(first) : null),
     );
   });
   queue = run.catch(() => null);
   return run;
+}
+
+/** [lat, lon] for a query from Nominatim, or null; one request at a time, a second apart. */
+export function geocode(query, skip = () => false) {
+  return nominatim(query, query, (first) => [Number(first.lat), Number(first.lon)], skip);
 }
 
 /** [lat, lon] for a name from Photon, or null; asked at once, no queue. */
@@ -190,6 +212,66 @@ export function photon(query) {
     const [lon, lat] = body?.features?.[0]?.geometry?.coordinates ?? [];
     return lat === undefined ? null : [Number(lat), Number(lon)];
   });
+}
+
+// ── where an address is ────────────────────────────────────────────────────
+//
+// A name lookup finds whatever in the world bears that name (Life, 2026-11-28,
+// 「這個標錯了」: 「詹記麻辣鍋 | 台北市萬華區西門大世界美食街」 was pinned in San
+// Francisco: Photon did not answer, Nominatim knew no such street, and
+// Nominatim's name search found a memorial in San Francisco's Chinatown, so the
+// map spread over the whole world). So a place found by its name counts only
+// within its address's city or county; a place whose address names none, only
+// near the other places.
+
+/** How far from a city, a county, or a state or province a place may be. */
+const CITY_KM = 80;
+const COUNTY_KM = 150;
+const STATE_KM = 600;
+/** How far a place whose address names no city may be from the other places. */
+const AROUND_KM = 800;
+const AREA_LAYERS = ['city', 'county', 'state', 'district'].map((layer) => `&layer=${layer}`).join('');
+
+function areaKm(...kinds) {
+  const kind = kinds.join(' ');
+  if (/state|province|region|country/.test(kind)) return STATE_KM;
+  return /county/.test(kind) ? COUNTY_KM : CITY_KM;
+}
+
+/** [lat, lon, km] for a city, county or state from Photon, or null; asked at once. */
+export function findArea(query) {
+  const key = `area:${query}`;
+  const known = cached(key);
+  if (known !== undefined) return Promise.resolve(known);
+  return lookup(key, `https://photon.komoot.io/api/?limit=1${AREA_LAYERS}&q=${encodeURIComponent(query)}`, (body) => {
+    const feature = body?.features?.[0];
+    const [lon, lat] = feature?.geometry?.coordinates ?? [];
+    return lat === undefined ? null : [Number(lat), Number(lon), areaKm(feature.properties?.type, feature.properties?.osm_value)];
+  });
+}
+
+/** The same from Nominatim, in its queue: for when Photon does not answer. */
+function geocodeArea(query) {
+  return nominatim(`nominatim-area:${query}`, query, (first) => [
+    Number(first.lat),
+    Number(first.lon),
+    areaKm(first.addresstype, first.type),
+  ]);
+}
+
+/** Great-circle kilometres between two [lat, lon]. */
+function km([lat1, lon1], [lat2, lon2]) {
+  const rad = Math.PI / 180;
+  const a =
+    Math.sin(((lat2 - lat1) * rad) / 2) ** 2 +
+    Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(((lon2 - lon1) * rad) / 2) ** 2;
+  return 12742 * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+/** The median [lat, lon] of some points: one far-off point does not move it. */
+function middle(points) {
+  const median = (values) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+  return [median(points.map(([lat]) => lat)), median(points.map(([, lon]) => lon))];
 }
 
 /** The first point of `queries` (best first) that `find` knows, asked all at once. */
@@ -205,20 +287,66 @@ async function firstFound(queries, find) {
 /** Each place's point, or null where neither lookup knows it. */
 export async function locateAll(places) {
   const queries = places.map(placeQueries);
-  const byName = queries.map(({ names }) => firstFound(names, photon));
-  const named = places.map(() => null);
-  byName.forEach((answer, i) => answer.then((point) => (named[i] = point)));
-  // Nominatim: the streets, then the names Photon did not know.
-  const nominatim = queries.map(async ({ names, addresses }, i) => {
-    for (const query of [...addresses, ...names]) {
-      if (named[i]) return null;
-      const point = await geocode(query, () => Boolean(named[i]));
-      if (point) return point;
+  // What is known so far of each place: its city or county, and its point.
+  const areaAt = places.map(() => null);
+  const pointAt = places.map(() => null);
+  // Each address's city or county, asked of Photon alongside the names; of
+  // Nominatim only when a name needs checking and Photon has not answered.
+  const photonAreas = queries.map(({ areas }) =>
+    firstFound(areas, findArea).then((area) => (area ? [...area] : null)),
+  );
+  photonAreas.forEach((answer, i) => answer.then((area) => (areaAt[i] ??= area)));
+  const ownArea = queries.map(({ areas }, i) => {
+    let found = null;
+    return () =>
+      (found ??= photonAreas[i].then(async (area) => {
+        for (const query of area ? [] : areas) {
+          const point = await geocodeArea(query);
+          if (point) return (areaAt[i] = point);
+        }
+        return area;
+      }));
+  });
+  /**
+   * Whether a point found by place `i`'s name lies where it should: within
+   * its own city or county; with none, near what is known of at least two
+   * other places (their cities, else their points).
+   */
+  const fits = async (i, point) => {
+    if (!point) return false;
+    const own = await ownArea[i]();
+    if (own) return km(point, own) <= own[2];
+    const others = places.map((_, j) => (j === i ? null : (areaAt[j] ?? pointAt[j]))).filter(Boolean);
+    return others.length < 2 || km(point, middle(others)) <= AROUND_KM;
+  };
+
+  // A name Photon found where its address says is the place itself.
+  const named = queries.map(async ({ names }, i) => {
+    const point = await firstFound(names, photon);
+    return (await fits(i, point)) ? point : null;
+  });
+  const done = places.map(() => false);
+  named.forEach((answer, i) =>
+    answer.then((point) => {
+      if (point) [done[i], pointAt[i]] = [true, point];
+    }),
+  );
+  // Nominatim: the streets, then the names Photon did not know (where they fit).
+  const byStreet = queries.map(async ({ names, addresses }, i) => {
+    for (const query of addresses) {
+      if (done[i]) return null;
+      const point = await geocode(query, () => done[i]);
+      if (point) return (pointAt[i] ??= point);
+    }
+    for (const query of names) {
+      if (done[i]) return null;
+      const point = await geocode(query, () => done[i]);
+      if (await fits(i, point)) return point;
     }
     return null;
   });
   // A name found by Photon wins over a street: it is the place itself.
-  return Promise.all(places.map(async (_, i) => (await byName[i]) ?? (await nominatim[i])));
+  return Promise.all(places.map(async (_, i) => (await named[i]) ?? (await byStreet[i])));
 }
 
 // ── drawing ────────────────────────────────────────────────────────────────
