@@ -436,7 +436,27 @@ const GOOGLE = {
     website: { url: 'https://www.facebook.com/profile.php?id=61572427952095', label: 'facebook.com' },
     status: { text: '營業中 · 打烊時間：18:00', spans: [{ start: 0, end: 3, light: '#2b7f3f', dark: '#6dd58c' }] },
     today: ['09:00–18:00'],
+    week: ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'].map((day, i) => ({
+      day,
+      hours: i === 3 ? ['休息'] : i === 6 ? ['09:00–12:00', '13:00–18:00'] : ['09:00–18:00'],
+      today: i === 0,
+    })),
     mapsUrl: 'https://www.google.com/maps/search/?api=1&query=x&query_place_id=ChIJl72Gt4WVbjQRfEgA6CpoQiI',
+    summary: '老穀倉改建的文創園區',
+    about: '日治時期的穀倉群改建而成，有市集、展覽、農產品館與親子遊戲區。',
+    photos: [1, 2, 3].map((n) => `https://lh3.googleusercontent.com/grass-cs/barn-${n}`),
+    quotes: [
+      '蹓小孩的好地方 還有親子遊樂區 還有文創市集 好逛不貴 停車收費便宜 可折抵',
+      '悠閒的地方。嬰兒車友善。裡面有付費遊戲區，展覽。農產品館。廁所很特別。漂亮',
+      '裡面目前只有星巴克、餐廳、園藝店跟美術館，建議規劃多一點商店才能吸引人潮',
+    ],
+    mentions: [
+      { text: '穀倉', count: 84 },
+      { text: '文創', count: 75 },
+      { text: '市集', count: 71 },
+      { text: '農產品', count: 60 },
+      { text: '檜木', count: 42 },
+    ],
   },
   府城市集: {
     name: '府城市集',
@@ -450,9 +470,33 @@ const GOOGLE = {
     website: null,
     status: { text: '已打烊 · 開始營業時間：週六 16:00', spans: [{ start: 0, end: 3, light: '#b3261e', dark: '#f2b8b5' }] },
     today: null,
+    week: null,
     mapsUrl: 'https://www.google.com/maps/search/?api=1&query=y',
+    summary: null,
+    about: null,
+    // One that does not load: the other has the room.
+    photos: ['https://lh3.googleusercontent.com/grass-cs/broken', 'https://lh3.googleusercontent.com/grass-cs/market-1'],
+    quotes: [],
+    mentions: [],
   },
 } as Record<string, Record<string, unknown> & { mapsUrl: string }>;
+
+/** Google's photos: a coloured picture each, numbered; `broken` is not found. */
+async function fakeGooglePhotos(page: Page) {
+  const asked: string[] = [];
+  await page.route('https://lh3.googleusercontent.com/**', (route) => {
+    const url = route.request().url();
+    asked.push(url);
+    if (url.includes('/broken')) return route.fulfill({ status: 404, body: '' });
+    const n = Number(url.match(/-(\d+)=/)?.[1] ?? 1);
+    const fill = ['#5b7fa6', '#8a6d3b', '#4f7d5a'][(n - 1) % 3];
+    return route.fulfill({
+      contentType: 'image/svg+xml',
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="${fill}"/><circle cx="200" cy="150" r="60" fill="#fff" opacity=".35"/></svg>`,
+    });
+  });
+  return asked;
+}
 
 async function fakeGoogleCards(page: Page) {
   const asked: Array<Record<string, string>> = [];
@@ -507,11 +551,12 @@ test("Google's card for the place in front stands over its pin on the full-scree
   expect(await google.locator('.place-map-info-mark').evaluate((el) => getComputedStyle(el).color)).toBe('rgb(109, 213, 140)');
   await expect(google.locator('a.place-map-info-main')).toHaveAttribute('href', GOOGLE['中埔穀倉農創園區'].mapsUrl);
   const actions = google.locator('.place-map-info-action');
-  await expect(actions).toHaveText(['撥號', '網站', '評論']);
+  await expect(actions).toHaveText(['撥號', '網站', '評論', '更多']);
   expect(await actions.evaluateAll((links) => links.map((a) => [a.getAttribute('href'), a.getAttribute('target'), (a as HTMLElement).offsetHeight]))).toEqual([
     ['tel:052398798', null, 44],
     ['https://www.facebook.com/profile.php?id=61572427952095', '_blank', 44],
     ['https://search.google.com/local/reviews?placeid=ChIJl72Gt4WVbjQRfEgA6CpoQiI', '_blank', 44],
+    [null, null, 44],
   ]);
   // Asked once, with where the map pinned it.
   expect(asked).toEqual([{ name: '中埔穀倉農創園區', address: '嘉義縣中埔鄉頂山門36號', near: '23.44700,120.49400' }]);
@@ -556,7 +601,7 @@ test("Google's card for the place in front stands over its pin on the full-scree
   await expect(google.locator('.place-map-info-name')).toHaveText('府城市集');
   await expect(google.locator('.place-map-info-meta')).toHaveText('3.9★★★★★(87)');
   await expect(google.locator('.place-map-info-status')).toHaveText('已打烊 · 開始營業時間：週六 16:00');
-  await expect(google.locator('.place-map-info-action')).toHaveText(['評論']);
+  await expect(google.locator('.place-map-info-action')).toHaveText(['評論', '更多']);
   // Brought to the middle a little low, so its card has room above it.
   await page.waitForTimeout(700);
   at = await cardOverPin(page);
@@ -584,6 +629,146 @@ test("Google's card for the place in front stands over its pin on the full-scree
   expect(await google.locator('.place-map-info-mark').evaluate((el) => getComputedStyle(el).color)).toBe('rgb(179, 38, 30)');
   await page.screenshot({ path: info.outputPath('google-card-light.png') });
 
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("Google's card: its photos and what it is; 更多 opens the rest, scrolling on its own, the map still", async ({ page }, info) => {
+  // 「點開資訊可不可以多一點」 (2026-11-29).
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await fakeServices(page);
+  await routeApi(page, reply(REPLY));
+  await fakeGoogleCards(page);
+  const photosAsked = await fakeGooglePhotos(page);
+  await open(page);
+  const card = page.locator('#messages .place-map');
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+  await card.locator('.place-map-view').click({ position: { x: 22, y: 22 } });
+  const viewer = page.locator('.place-map-viewer');
+  await expect(viewer).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+  const google = viewer.locator('.place-map-info');
+  await expect(google.locator('.place-map-info-name')).toHaveText('中埔穀倉農創園區');
+
+  // Three photos side by side, edge to edge at its top, each asked for at its size on this screen.
+  const photos = google.locator('.place-map-info-photos img');
+  await expect(photos).toHaveCount(3);
+  await expect.poll(() => photos.evaluateAll((list) => list.every((img) => (img as HTMLImageElement).naturalWidth > 0))).toBe(true);
+  const scale = await page.evaluate(() => Math.min(3, Math.max(1, devicePixelRatio)));
+  await page.waitForTimeout(400);
+  const box = (await google.boundingBox())!;
+  const shown = await photos.evaluateAll((list) =>
+    list.map((img) => {
+      const r = img.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, width: r.width, height: r.height, src: img.getAttribute('src')!, policy: (img as HTMLImageElement).referrerPolicy };
+    }),
+  );
+  shown.forEach((photo, i) => {
+    expect(photo.height).toBeCloseTo(92, 0);
+    expect(photo.top).toBeCloseTo(box.y + 1, 0);
+    expect(photo.policy).toBe('no-referrer');
+    const [, base, w, h] = photo.src.match(/^(.*)=w(\d+)-h(\d+)-p-k-no$/)!;
+    expect(base).toBe(`https://lh3.googleusercontent.com/grass-cs/barn-${i + 1}`);
+    expect(Math.abs(Number(w) / scale - photo.width)).toBeLessThan(2);
+    expect(Number(h)).toBe(Math.round(92 * scale));
+  });
+  expect(shown[0].left).toBeCloseTo(box.x + 1, 0);
+  expect(shown[2].right).toBeCloseTo(box.x + box.width - 1, 0);
+  expect(photosAsked).toHaveLength(3);
+  // What it is, under its rating; 更多 among its buttons, the rest not shown yet.
+  await expect(google.locator('.place-map-info-summary')).toHaveText('老穀倉改建的文創園區');
+  await expect(google.locator('.place-map-info-action')).toHaveText(['撥號', '網站', '評論', '更多']);
+  const toggle = google.locator('.place-map-info-toggle');
+  const more = google.locator('.place-map-info-more');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(more).toBeHidden();
+  await page.waitForTimeout(600);
+  let at = await cardOverPin(page);
+  expect(at.card!.top).toBeGreaterThanOrEqual(at.close!.bottom + 7);
+  expect(at.pin!.bottom).toBeLessThan(at.cards!.top);
+  await page.screenshot({ path: info.outputPath('more-closed-dark.png') });
+
+  // 更多: its description, address, the week from today (today marked), review lines, what reviews mention.
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(toggle).toHaveText('收起');
+  await expect(more).toBeVisible();
+  await expect(google).toHaveCount(1);
+  await expect(more.locator('.place-map-info-about')).toHaveText('日治時期的穀倉群改建而成，有市集、展覽、農產品館與親子遊戲區。');
+  await expect(more.locator('.place-map-info-address')).toHaveText('606011嘉義縣中埔鄉金蘭村14鄰頂山門 36號');
+  await expect(more.locator('.place-map-info-day')).toHaveText([
+    '星期日09:00–18:00',
+    '星期一09:00–18:00',
+    '星期二09:00–18:00',
+    '星期三休息',
+    '星期四09:00–18:00',
+    '星期五09:00–18:00',
+    '星期六09:00–12:0013:00–18:00',
+  ]);
+  await expect(more.locator('.place-map-info-day[aria-current="date"]')).toHaveText('星期日09:00–18:00');
+  await expect(more.locator('.place-map-info-quote')).toHaveCount(3);
+  await expect(more.locator('.place-map-info-quote').first()).toHaveText('「蹓小孩的好地方 還有親子遊樂區 還有文創市集 好逛不貴 停車收費便宜 可折抵」');
+  await expect(more.locator('.place-map-info-mentions')).toHaveText('評論常提到穀倉84文創75市集71農產品60檜木42');
+  // The map moves until all of it is in sight, over its pin, the pin above the cards.
+  await page.waitForTimeout(700);
+  at = await cardOverPin(page);
+  expect(at.card!.top).toBeGreaterThanOrEqual(at.close!.bottom + 7);
+  expect(Math.abs(at.card!.x - at.pin!.x)).toBeLessThan(1.5);
+  expect(at.pin!.bottom).toBeLessThan(at.cards!.top);
+  await page.screenshot({ path: info.outputPath('more-open-dark.png') });
+
+  // Taller than its room, it scrolls under a finger on its own; the map stays where it is.
+  const room = await more.evaluate((el) => ({ scroll: el.scrollHeight, client: el.clientHeight }));
+  expect(room.scroll).toBeGreaterThan(room.client + 40);
+  const area = (await more.boundingBox())!;
+  const touch = await touchscreen(page);
+  const from: [number, number] = [area.x + area.width / 2, area.y + area.height - 16];
+  await touch.down([from]);
+  await touch.move([from], [[from[0], from[1] - 120]], 12);
+  await touch.up();
+  await page.waitForTimeout(400);
+  expect(await more.evaluate((el) => el.scrollTop)).toBeGreaterThan(40);
+  const still = await cardOverPin(page);
+  expect(Math.abs(still.pin!.top - at.pin!.top)).toBeLessThan(1);
+  expect(Math.abs(still.pin!.x - at.pin!.x)).toBeLessThan(1);
+  await expect(google).toHaveCount(1);
+  // A drag on the photos still moves the map.
+  const photo = shown[1];
+  const start: [number, number] = [photo.left + photo.width / 2, photo.top + 40];
+  await touch.down([start]);
+  await touch.move([start], [[start[0] + 50, start[1] + 30]], 8);
+  await touch.up();
+  await page.waitForTimeout(700);
+  expect((await cardOverPin(page)).pin!.x - at.pin!.x).toBeGreaterThan(25);
+
+  const toCard = (i: number) =>
+    viewer.locator('.place-map-cards').evaluate((strip, n) => {
+      const items = strip.querySelectorAll<HTMLElement>('.place-map-card');
+      strip.scrollTo({ left: items[n].offsetLeft - items[0].offsetLeft, behavior: 'instant' });
+    }, i);
+  // Opened once, the next place's card comes open: 府城市集, Google's address its only more;
+  // of its two photos one does not load, and the other has the room.
+  await toCard(2);
+  await expect(google.locator('.place-map-info-name')).toHaveText('府城市集');
+  await expect(google.locator('.place-map-info-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await expect(more.locator('.place-map-info-row')).toHaveText(['700臺南市中西區民族路二段76號']);
+  await expect(google.locator('.place-map-info-photos img')).toHaveCount(1);
+  await expect.poll(async () => (await google.locator('.place-map-info-photos img').boundingBox())?.width).toBeCloseTo(box.width - 2, 0);
+  // 收起, and the next card comes closed.
+  await google.locator('.place-map-info-toggle').click();
+  await expect(more).toBeHidden();
+  await toCard(0);
+  await expect(google.locator('.place-map-info-name')).toHaveText('中埔穀倉農創園區');
+  await expect(google.locator('.place-map-info-toggle')).toHaveAttribute('aria-expanded', 'false');
+  await expect(google.locator('.place-map-info-more')).toBeHidden();
+
+  // In light mode, opened.
+  await page.evaluate(() => (document.documentElement.dataset.theme = 'light'));
+  await google.locator('.place-map-info-toggle').click();
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: info.outputPath('more-open-light.png') });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth)).toBe(true);
   await page.keyboard.press('Escape');
   await expect(viewer).toHaveCount(0);
   expect(errors).toEqual([]);

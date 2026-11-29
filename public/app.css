@@ -4275,7 +4275,9 @@ html.keyboard-shell .life-edge-hint {
 
 /* Google's card over the place in front (place-map.js placeInfoCard):
    frosted like the cards, standing above the pressed pin. The card opens
-   the place in Google Maps; call, website and reviews under it. */
+   the place in Google Maps; Google's photos at its top; call, website,
+   reviews and 更多 under it, 更多 opening the rest above them in a scroll
+   of its own. */
 .place-map-viewer {
   --star: #f0a940;
 }
@@ -4287,9 +4289,7 @@ html.keyboard-shell .life-edge-hint {
 .place-map-info {
   display: flex;
   flex-direction: column;
-  width: max-content;
-  min-width: 200px;
-  max-width: min(300px, calc(100vw - 32px));
+  width: min(300px, calc(100vw - 32px));
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
   border-radius: 12px;
@@ -4326,12 +4326,38 @@ html.keyboard-shell .life-edge-hint {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* Google's photos of it, edge to edge at the card's top, side by side. */
+.place-map-info-photos {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  gap: 2px;
+  height: 92px;
+  margin: -10px -12px 7px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.place-map-info-photos img {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  object-fit: cover;
+}
+
 .place-map-info-name,
 .place-map-info-meta,
+.place-map-info-summary,
 .place-map-info-status {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.place-map-info-summary {
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .place-map-info-name {
@@ -4372,6 +4398,108 @@ html.keyboard-shell .life-edge-hint {
 .place-map-info-kind:not(:first-child)::before {
   content: '·';
   margin: 0 5px;
+}
+
+/* 更多: its description, address, the week's hours, lines from reviews and
+   what they mention, scrolling on its own when the screen has no room. */
+.place-map-info-more {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: clamp(120px, calc(100dvh - 470px), 300px);
+  padding: 10px 12px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  touch-action: pan-y;
+  animation: placeMapInfoMoreIn 140ms ease-out;
+}
+
+@keyframes placeMapInfoMoreIn {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .place-map-info-more {
+    animation: none;
+  }
+}
+
+.place-map-info-about,
+.place-map-info-quote {
+  margin: 0;
+}
+
+.place-map-info-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.place-map-info-row > svg {
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  fill: none;
+  stroke: var(--text-dim);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.place-map-info-row-body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.place-map-info-day {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.place-map-info-day > span:last-child {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.place-map-info-day[aria-current] {
+  color: var(--text-bright);
+  font-weight: 600;
+}
+
+.place-map-info-quote {
+  color: var(--text-2);
+}
+
+.place-map-info-quote + .place-map-info-quote {
+  margin-top: 6px;
+}
+
+.place-map-info-mentions .place-map-info-row-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+
+.place-map-info-mentions-label {
+  width: 100%;
+  color: var(--text-dim);
+}
+
+.place-map-info-mention-count {
+  margin-left: 4px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Google's own colours for 營業中 / 即將打烊 / 已打烊. */
@@ -4415,6 +4543,22 @@ html.keyboard-shell .life-edge-hint {
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.place-map-info-toggle {
+  margin: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.place-map-info-toggle svg {
+  transition: transform 160ms ease;
+}
+
+.place-map-info[data-open] .place-map-info-toggle svg {
+  transform: rotate(180deg);
 }
 
 .place-map-info-main:active,

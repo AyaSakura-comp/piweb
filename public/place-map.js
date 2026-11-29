@@ -1404,20 +1404,156 @@ function hasNoInfo(place) {
   return infoAsked.get(JSON.stringify([place.name ?? '', place.address ?? '']))?.info === null;
 }
 
-/** Lucide icons: phone, globe, message-square. */
+/** Lucide icons: phone, globe, message-square; map-pin, clock, quote, tag, chevron-down. */
 const PHONE_PATH =
   'M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z';
 const GLOBE_PATH = 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z';
 const REVIEWS_PATH = 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z';
+const ADDRESS_PATH = 'M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0zM12 7a3 3 0 1 0 0 6 3 3 0 0 0 0-6z';
+const HOURS_PATH = 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 6v6l4 2';
+const QUOTE_PATH =
+  'M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2zM5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z';
+const MENTIONS_PATH =
+  'M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4zM7.5 7a.5.5 0 1 0 0 1 .5.5 0 0 0 0-1z';
+const MORE_PATH = 'M6 9l6 6 6-6';
 
-/** The card: name, rating and kind, open or not, then call / website / reviews. */
-export function placeInfoCard(doc, info) {
+// 「點開資訊可不可以多一點」 (2026-11-29): the card shows Google's photos of the
+// place and its line on what it is; 更多 opens the rest under it (its
+// description, address, the week's hours, lines from reviews and what they
+// mention). Opened once, cards stay open until 收起.
+let infoOpen = false;
+let infoSerial = 0;
+/** The card's width; its photos are asked for at their size on the screen. */
+const INFO_WIDTH = 300;
+const INFO_PHOTO_HEIGHT = 92;
+const INFO_PHOTO_GAP = 2;
+
+/** Google's photo at `width`×`height` CSS pixels, cropped to fill, sharp on this screen. */
+function infoPhotoUrl(base, width, height) {
+  const scale = Math.min(3, Math.max(1, globalThis.devicePixelRatio || 1));
+  return `${base}=w${Math.round(width * scale)}-h${Math.round(height * scale)}-p-k-no`;
+}
+
+/** A line of the details: its icon, then what it says. */
+function infoRow(doc, path, className, label) {
+  const row = doc.createElement('div');
+  row.className = `place-map-info-row ${className}`;
+  row.setAttribute('role', 'group');
+  row.setAttribute('aria-label', label);
+  const body = doc.createElement('div');
+  body.className = 'place-map-info-row-body';
+  row.append(svgIcon(doc, path), body);
+  return { row, body };
+}
+
+/** What 更多 opens: description, address, the week's hours, review lines, what reviews mention. */
+function placeInfoMore(doc, info) {
+  const more = doc.createElement('div');
+  more.className = 'place-map-info-more';
+  if (info.about) {
+    const about = doc.createElement('p');
+    about.className = 'place-map-info-about';
+    about.textContent = info.about;
+    more.append(about);
+  }
+  if (info.address) {
+    const { row, body } = infoRow(doc, ADDRESS_PATH, 'place-map-info-address', '地址');
+    body.textContent = info.address;
+    more.append(row);
+  }
+  if (info.week?.length) {
+    const { row, body } = infoRow(doc, HOURS_PATH, 'place-map-info-week', '營業時間');
+    for (const day of info.week) {
+      const line = doc.createElement('div');
+      line.className = 'place-map-info-day';
+      if (day.today) line.setAttribute('aria-current', 'date');
+      const name = doc.createElement('span');
+      name.textContent = day.day;
+      const hours = doc.createElement('span');
+      for (const range of day.hours) {
+        const part = doc.createElement('span');
+        part.textContent = range;
+        hours.append(part);
+      }
+      line.append(name, hours);
+      body.append(line);
+    }
+    more.append(row);
+  }
+  if (info.quotes?.length) {
+    const { row, body } = infoRow(doc, QUOTE_PATH, 'place-map-info-quotes', '評論摘錄');
+    for (const quote of info.quotes) {
+      const line = doc.createElement('p');
+      line.className = 'place-map-info-quote';
+      line.textContent = `「${quote}」`;
+      body.append(line);
+    }
+    more.append(row);
+  }
+  if (info.mentions?.length) {
+    const { row, body } = infoRow(doc, MENTIONS_PATH, 'place-map-info-mentions', '評論常提到');
+    const label = doc.createElement('span');
+    label.className = 'place-map-info-mentions-label';
+    label.textContent = '評論常提到';
+    body.append(label);
+    for (const mention of info.mentions) {
+      const item = doc.createElement('span');
+      item.className = 'place-map-info-mention';
+      item.textContent = mention.text;
+      if (mention.count != null) {
+        const count = doc.createElement('span');
+        count.className = 'place-map-info-mention-count';
+        count.textContent = mention.count.toLocaleString('zh-TW');
+        item.append(count);
+      }
+      body.append(item);
+    }
+    more.append(row);
+  }
+  if (!more.childElementCount) return null;
+  // Its own scroll, when it is taller than the room it has, never the map's.
+  const scrolls = () => more.scrollHeight > more.clientHeight + 1;
+  for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel', 'mousedown', 'wheel', 'dblclick']) {
+    more.addEventListener(type, (event) => {
+      if (scrolls()) event.stopPropagation();
+    });
+  }
+  return more;
+}
+
+/**
+ * The card: photos, name, rating and kind, what it is, open or not; then
+ * call / website / reviews / 更多, which opens the rest (`onToggle(open)`).
+ */
+export function placeInfoCard(doc, info, { onToggle = () => {} } = {}) {
   const card = doc.createElement('div');
   card.className = 'place-map-info';
   card.setAttribute('role', 'group');
   card.setAttribute('aria-label', `Google 地圖：${info.name}`);
   const main = externalLink(doc, 'place-map-info-main', info.mapsUrl, '');
   main.removeAttribute('aria-label');
+  const photos = (info.photos ?? []).slice(0, 3);
+  if (photos.length) {
+    // Google's photos of it, side by side; one that does not load leaves the others the room.
+    const strip = doc.createElement('span');
+    strip.className = 'place-map-info-photos';
+    const room = Math.min(INFO_WIDTH, (doc.defaultView?.innerWidth ?? INFO_WIDTH) - 32);
+    const width = (room - INFO_PHOTO_GAP * (photos.length - 1)) / photos.length;
+    for (const base of photos) {
+      const img = doc.createElement('img');
+      img.alt = '';
+      img.decoding = 'async';
+      img.referrerPolicy = 'no-referrer';
+      img.draggable = false;
+      img.addEventListener('error', () => {
+        img.remove();
+        if (!strip.childElementCount) strip.remove();
+      });
+      img.src = infoPhotoUrl(base, width, INFO_PHOTO_HEIGHT);
+      strip.append(img);
+    }
+    main.append(strip);
+  }
   const name = doc.createElement('span');
   name.className = 'place-map-info-name';
   name.textContent = info.name;
@@ -1452,6 +1588,12 @@ export function placeInfoCard(doc, info) {
     }
     main.append(meta);
   }
+  if (info.summary) {
+    const summary = doc.createElement('span');
+    summary.className = 'place-map-info-summary';
+    summary.textContent = info.summary;
+    main.append(summary);
+  }
   if (info.status?.text) {
     const status = doc.createElement('span');
     status.className = 'place-map-info-status';
@@ -1472,13 +1614,19 @@ export function placeInfoCard(doc, info) {
     main.append(status);
   }
   card.append(main);
+  const more = placeInfoMore(doc, info);
+  if (more) {
+    more.id = `place-map-info-more-${++infoSerial}`;
+    more.hidden = !infoOpen;
+    card.append(more);
+  }
 
   const actions = [
     info.phone && { href: `tel:${info.phone.replace(/[^\d+]/g, '')}`, path: PHONE_PATH, text: '撥號', label: `撥號 ${info.phone}` },
     info.website && { href: info.website.url, path: GLOBE_PATH, text: '網站', label: `網站 ${info.website.label}` },
     info.reviewsUrl && { href: info.reviewsUrl, path: REVIEWS_PATH, text: '評論', label: 'Google 評論' },
   ].filter(Boolean);
-  if (actions.length) {
+  if (actions.length || more) {
     const row = doc.createElement('div');
     row.className = 'place-map-info-actions';
     for (const action of actions) {
@@ -1488,6 +1636,29 @@ export function placeInfoCard(doc, info) {
       text.textContent = action.text;
       link.append(svgIcon(doc, action.path), text);
       row.append(link);
+    }
+    if (more) {
+      const toggle = doc.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'place-map-info-action place-map-info-toggle';
+      toggle.setAttribute('aria-controls', more.id);
+      const text = doc.createElement('span');
+      const show = (open) => {
+        more.hidden = !open;
+        card.toggleAttribute('data-open', open);
+        toggle.setAttribute('aria-expanded', String(open));
+        text.textContent = open ? '收起' : '更多';
+      };
+      show(infoOpen);
+      toggle.append(svgIcon(doc, MORE_PATH), text);
+      toggle.addEventListener('click', (event) => {
+        event.stopPropagation();
+        infoOpen = more.hidden;
+        show(infoOpen);
+        if (infoOpen) more.scrollTop = 0;
+        onToggle(infoOpen);
+      });
+      row.append(toggle);
     }
     card.append(row);
   }
@@ -1576,7 +1747,13 @@ export async function openPlaceMapViewer(card) {
     // MapLibre moves the wrapper; the card fades in inside it.
     const anchor = doc.createElement('div');
     anchor.className = 'place-map-info-anchor';
-    anchor.append(placeInfoCard(doc, found));
+    // Opened, it grows upwards: the map moves until all of it is in sight.
+    const onToggle = (open) => {
+      if (!open) return;
+      movedByHand = false;
+      keepInSight(anchor);
+    };
+    anchor.append(placeInfoCard(doc, found, { onToggle }));
     info = new lib.Marker({ element: anchor, anchor: 'bottom', offset: [0, -INFO_LIFT] })
       .setLngLat([place.point[1], place.point[0]])
       .addTo(map);
