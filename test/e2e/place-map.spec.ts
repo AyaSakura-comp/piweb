@@ -419,6 +419,200 @@ test('a tap opens the map full screen, where it moves with the finger and zooms'
   expect(errors).toEqual([]);
 });
 
+// 「可以做成把一部分的Google map 資訊卡貼在這裡嗎」 (2026-11-29, the space above the
+// pin in front circled on the full-screen map): Google's card for the place
+// (rating, kind, open or not, call / website / reviews) stands over its pin.
+// The web tier's /api/place-info is faked: what the page asks it is recorded.
+const GOOGLE = {
+  中埔穀倉農創園區: {
+    name: '中埔穀倉農創園區',
+    address: '606011嘉義縣中埔鄉金蘭村14鄰頂山門 36號',
+    point: [23.4472834, 120.4929754],
+    rating: 4.2,
+    reviews: 3939,
+    reviewsUrl: 'https://search.google.com/local/reviews?placeid=ChIJl72Gt4WVbjQRfEgA6CpoQiI',
+    category: '旅遊景點',
+    phone: '05 239 8798',
+    website: { url: 'https://www.facebook.com/profile.php?id=61572427952095', label: 'facebook.com' },
+    status: { text: '營業中 · 打烊時間：18:00', spans: [{ start: 0, end: 3, light: '#2b7f3f', dark: '#6dd58c' }] },
+    today: ['09:00–18:00'],
+    mapsUrl: 'https://www.google.com/maps/search/?api=1&query=x&query_place_id=ChIJl72Gt4WVbjQRfEgA6CpoQiI',
+  },
+  府城市集: {
+    name: '府城市集',
+    address: '700臺南市中西區民族路二段76號',
+    point: [22.997, 120.201],
+    rating: 3.9,
+    reviews: 87,
+    reviewsUrl: 'https://search.google.com/local/reviews?placeid=ChIJx',
+    category: null,
+    phone: null,
+    website: null,
+    status: { text: '已打烊 · 開始營業時間：週六 16:00', spans: [{ start: 0, end: 3, light: '#b3261e', dark: '#f2b8b5' }] },
+    today: null,
+    mapsUrl: 'https://www.google.com/maps/search/?api=1&query=y',
+  },
+} as Record<string, Record<string, unknown> & { mapsUrl: string }>;
+
+async function fakeGoogleCards(page: Page) {
+  const asked: Array<Record<string, string>> = [];
+  await page.route('**/api/place-info?*', async (route) => {
+    const params = Object.fromEntries(new URL(route.request().url()).searchParams);
+    asked.push(params);
+    await new Promise((done) => setTimeout(done, 150));
+    return route.fulfill({ json: { place: GOOGLE[params.name] ?? null } });
+  });
+  return asked;
+}
+
+/** The card over the map, the pressed pin, ✕ and the map: where each lies. */
+const cardOverPin = (page: Page) =>
+  page.locator('.place-map-viewer').evaluate((overlay) => {
+    const box = (el: Element | null) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, x: r.left + r.width / 2 };
+    };
+    return {
+      card: box(overlay.querySelector('.place-map-info')),
+      pin: box(overlay.querySelector('.place-map-marker[aria-pressed="true"] .place-map-marker-shape')),
+      close: box(overlay.querySelector('.place-map-viewer-close')),
+      cards: box(overlay.querySelector('.place-map-cards')),
+      frame: box(overlay),
+    };
+  });
+
+test("Google's card for the place in front stands over its pin on the full-screen map", async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await fakeServices(page);
+  await routeApi(page, reply(REPLY));
+  const asked = await fakeGoogleCards(page);
+  await open(page);
+  const card = page.locator('#messages .place-map');
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+  // Nothing is asked of Google for the map in the transcript.
+  expect(asked).toEqual([]);
+  await card.locator('.place-map-view').click({ position: { x: 22, y: 22 } });
+  const viewer = page.locator('.place-map-viewer');
+  await expect(viewer).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+
+  const google = viewer.locator('.place-map-info');
+  await expect(google).toHaveCount(1);
+  await expect(google.locator('.place-map-info-name')).toHaveText('中埔穀倉農創園區');
+  await expect(google.locator('.place-map-info-meta')).toHaveText('4.2★★★★★(3,939)旅遊景點');
+  await expect(google.locator('.place-map-info-stars')).toHaveAttribute('aria-label', '4.2 顆星');
+  await expect(google.locator('.place-map-info-status')).toHaveText('營業中 · 打烊時間：18:00');
+  // 營業中 in Google's green for a dark page.
+  expect(await google.locator('.place-map-info-mark').evaluate((el) => getComputedStyle(el).color)).toBe('rgb(109, 213, 140)');
+  await expect(google.locator('a.place-map-info-main')).toHaveAttribute('href', GOOGLE['中埔穀倉農創園區'].mapsUrl);
+  const actions = google.locator('.place-map-info-action');
+  await expect(actions).toHaveText(['撥號', '網站', '評論']);
+  expect(await actions.evaluateAll((links) => links.map((a) => [a.getAttribute('href'), a.getAttribute('target'), (a as HTMLElement).offsetHeight]))).toEqual([
+    ['tel:052398798', null, 44],
+    ['https://www.facebook.com/profile.php?id=61572427952095', '_blank', 44],
+    ['https://search.google.com/local/reviews?placeid=ChIJl72Gt4WVbjQRfEgA6CpoQiI', '_blank', 44],
+  ]);
+  // Asked once, with where the map pinned it.
+  expect(asked).toEqual([{ name: '中埔穀倉農創園區', address: '嘉義縣中埔鄉頂山門36號', near: '23.44700,120.49400' }]);
+
+  // Over the pressed pin, centred on it, in sight under ✕ and above the cards.
+  await page.waitForTimeout(500);
+  let at = await cardOverPin(page);
+  expect(Math.abs(at.card!.x - at.pin!.x)).toBeLessThan(1.5);
+  expect(at.pin!.top - at.card!.bottom).toBeGreaterThan(2);
+  expect(at.pin!.top - at.card!.bottom).toBeLessThan(12);
+  expect(at.card!.top).toBeGreaterThanOrEqual(at.close!.bottom + 7);
+  expect(at.card!.left).toBeGreaterThanOrEqual(at.frame!.left + 7);
+  expect(at.card!.right).toBeLessThanOrEqual(at.frame!.right - 7);
+  await page.screenshot({ path: info.outputPath('google-card-dark.png') });
+
+  // It moves with the map.
+  const map = (await viewer.locator('.place-map-viewer-map').boundingBox())!;
+  await page.mouse.move(map.x + map.width / 2, map.y + map.height * 0.7);
+  await page.mouse.down();
+  await page.mouse.move(map.x + map.width / 2 + 40, map.y + map.height * 0.7 + 30, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(700);
+  const moved = await cardOverPin(page);
+  expect(Math.abs(moved.card!.x - moved.pin!.x)).toBeLessThan(1.5);
+  expect(moved.card!.x - at.card!.x).toBeGreaterThan(25);
+
+  // The next card: Google knows nothing of 總爺藝文中心, so no card.
+  const toCard = (i: number) =>
+    viewer.locator('.place-map-cards').evaluate((strip, n) => {
+      const items = strip.querySelectorAll<HTMLElement>('.place-map-card');
+      strip.scrollTo({ left: items[n].offsetLeft - items[0].offsetLeft, behavior: 'instant' });
+    }, i);
+  await toCard(1);
+  await expect(viewer.locator('.place-map-marker[aria-pressed="true"]')).toHaveText('2');
+  await expect(google).toHaveCount(0);
+  await expect.poll(() => asked.map((a) => a.name)).toEqual(['中埔穀倉農創園區', '總爺藝文中心']);
+  await page.waitForTimeout(300);
+  await expect(google).toHaveCount(0);
+
+  // The third: rated, closed, only its reviews to open.
+  await toCard(2);
+  await expect(google.locator('.place-map-info-name')).toHaveText('府城市集');
+  await expect(google.locator('.place-map-info-meta')).toHaveText('3.9★★★★★(87)');
+  await expect(google.locator('.place-map-info-status')).toHaveText('已打烊 · 開始營業時間：週六 16:00');
+  await expect(google.locator('.place-map-info-action')).toHaveText(['評論']);
+  // Brought to the middle a little low, so its card has room above it.
+  await page.waitForTimeout(700);
+  at = await cardOverPin(page);
+  expect(Math.abs(at.pin!.x - (map.x + map.width / 2))).toBeLessThan(30);
+  expect(at.card!.top).toBeGreaterThanOrEqual(at.close!.bottom + 7);
+  expect(at.pin!.bottom).toBeLessThan(at.cards!.top);
+  await page.screenshot({ path: info.outputPath('google-card-closed.png') });
+
+  // A tap on the map elsewhere puts it away; its pin brings it back, not asked again.
+  await page.mouse.click(map.x + 30, map.y + map.height * 0.55);
+  await expect(google).toHaveCount(0);
+  await viewer.locator('.place-map-marker', { hasText: '3' }).click();
+  await expect(google.locator('.place-map-info-name')).toHaveText('府城市集');
+  // A tap on the card itself does not put it away (its link opens Google Maps).
+  await google.locator('.place-map-info-name').evaluate((el) => {
+    el.closest('a')!.addEventListener('click', (event) => event.preventDefault(), { once: true });
+  });
+  await google.locator('.place-map-info-name').click();
+  await page.waitForTimeout(200);
+  await expect(google).toHaveCount(1);
+  expect(asked.filter((a) => a.name === '府城市集')).toHaveLength(1);
+
+  // In light mode, Google's red for a light page.
+  await page.evaluate(() => (document.documentElement.dataset.theme = 'light'));
+  expect(await google.locator('.place-map-info-mark').evaluate((el) => getComputedStyle(el).color)).toBe('rgb(179, 38, 30)');
+  await page.screenshot({ path: info.outputPath('google-card-light.png') });
+
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("no card where the web tier has none to give (piscord's live map, Google not answering)", async ({ page }) => {
+  await fakeServices(page);
+  await routeApi(page, reply(REPLY));
+  let asked = 0;
+  await page.route('**/api/place-info?*', (route) => {
+    asked++;
+    return route.fulfill({ status: 404, json: { error: 'Not found' } });
+  });
+  await open(page);
+  const card = page.locator('#messages .place-map');
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+  await card.locator('.place-map-view').click({ position: { x: 22, y: 22 } });
+  const viewer = page.locator('.place-map-viewer');
+  await expect(viewer).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+  await expect.poll(() => asked).toBe(1);
+  await page.waitForTimeout(300);
+  await expect(viewer.locator('.place-map-info')).toHaveCount(0);
+  // Not asked again at once when the place comes back (a while later it is).
+  await viewer.locator('.place-map-marker', { hasText: '1' }).click();
+  await page.waitForTimeout(300);
+  expect(asked).toBe(1);
+  await expect(viewer.locator('.place-map-info')).toHaveCount(0);
+});
+
 /** Real touches (Chrome's own input: touch-action, scrolling, pointer events). */
 async function touchscreen(page: Page) {
   const cdp = await page.context().newCDPSession(page);

@@ -1291,6 +1291,144 @@ function bindMoves(card) {
 
 let viewer = null;
 
+// ── Google's card over the place in front (full screen) ───────────────────
+//
+// 「可以做成把一部分的Google map 資訊卡貼在這裡嗎」 (2026-11-29, the space above the
+// pin in front circled on the full-screen map): what Google Maps says of the
+// place (its rating, kind, whether it is open, phone, website) in a card over
+// its pin. The web tier reads it from Google's keyless embed
+// (src/web/place-info.ts); where there is none (a street, a place Google does
+// not know, piscord's live map, which has no such route) there is no card.
+
+const INFO_KEEP_MS = 15 * 60 * 1000;
+/** Not answered (offline, Google slow, no such route): asked again after this. */
+const INFO_RETRY_MS = 20_000;
+/** The card stands this far above the place: the pressed pin (36px × 1.2) and a gap. */
+const INFO_LIFT = 50;
+/** Room a card takes above its place, kept free when a place comes to the middle. */
+const INFO_ROOM = 170;
+const infoAsked = new Map();
+
+/** Google's card for a place: resolves to its info, or null when there is none to show. */
+export function placeInfo(place) {
+  const key = JSON.stringify([place.name ?? '', place.address ?? '']);
+  const kept = infoAsked.get(key);
+  if (kept && performance.now() - kept.at < (kept.failed ? INFO_RETRY_MS : INFO_KEEP_MS)) return kept.asking;
+  const params = new URLSearchParams({ name: place.name ?? '', address: place.address ?? '' });
+  if (place.point) params.set('near', `${place.point[0].toFixed(5)},${place.point[1].toFixed(5)}`);
+  const entry = { at: performance.now(), asking: null, info: undefined, failed: false };
+  entry.asking = fetch(`/api/place-info?${params}`, { credentials: 'same-origin' })
+    .then((response) => (response.ok ? response.json() : undefined))
+    .then((body) => {
+      if (!body || !('place' in body)) return undefined;
+      return body.place && typeof body.place === 'object' && body.place.name ? body.place : null;
+    })
+    .catch(() => undefined)
+    .then((info) => {
+      entry.at = performance.now();
+      entry.failed = info === undefined;
+      entry.info = info ?? null;
+      return entry.info;
+    });
+  infoAsked.set(key, entry);
+  return entry.asking;
+}
+
+/** Known to have no card (asked, and Google had nothing): no room is kept for one. */
+function hasNoInfo(place) {
+  return infoAsked.get(JSON.stringify([place.name ?? '', place.address ?? '']))?.info === null;
+}
+
+/** Lucide icons: phone, globe, message-square. */
+const PHONE_PATH =
+  'M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.8 19.8 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z';
+const GLOBE_PATH = 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z';
+const REVIEWS_PATH = 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z';
+
+/** The card: name, rating and kind, open or not, then call / website / reviews. */
+export function placeInfoCard(doc, info) {
+  const card = doc.createElement('div');
+  card.className = 'place-map-info';
+  card.setAttribute('role', 'group');
+  card.setAttribute('aria-label', `Google 地圖：${info.name}`);
+  const main = externalLink(doc, 'place-map-info-main', info.mapsUrl, '');
+  main.removeAttribute('aria-label');
+  const name = doc.createElement('span');
+  name.className = 'place-map-info-name';
+  name.textContent = info.name;
+  main.append(name);
+  if (info.rating != null || info.category) {
+    const meta = doc.createElement('span');
+    meta.className = 'place-map-info-meta';
+    if (info.rating != null) {
+      const rating = doc.createElement('span');
+      rating.className = 'place-map-info-rating';
+      rating.textContent = info.rating.toFixed(1);
+      const stars = doc.createElement('span');
+      stars.className = 'place-map-info-stars';
+      stars.style.setProperty('--rating', String(info.rating));
+      stars.textContent = '★★★★★';
+      stars.setAttribute('aria-label', `${info.rating.toFixed(1)} 顆星`);
+      stars.setAttribute('role', 'img');
+      meta.append(rating, stars);
+      if (info.reviews != null) {
+        const count = doc.createElement('span');
+        count.className = 'place-map-info-count';
+        count.textContent = `(${info.reviews.toLocaleString('zh-TW')})`;
+        count.setAttribute('aria-label', `${info.reviews} 則評論`);
+        meta.append(count);
+      }
+    }
+    if (info.category) {
+      const kind = doc.createElement('span');
+      kind.className = 'place-map-info-kind';
+      kind.textContent = info.category;
+      meta.append(kind);
+    }
+    main.append(meta);
+  }
+  if (info.status?.text) {
+    const status = doc.createElement('span');
+    status.className = 'place-map-info-status';
+    // Google's own colours for 營業中 / 即將打烊 / 已打烊, one pair per theme.
+    let at = 0;
+    for (const span of info.status.spans ?? []) {
+      if (span.start < at) continue;
+      if (span.start > at) status.append(info.status.text.slice(at, span.start));
+      const mark = doc.createElement('span');
+      mark.className = 'place-map-info-mark';
+      mark.style.setProperty('--mark-light', span.light);
+      mark.style.setProperty('--mark-dark', span.dark);
+      mark.textContent = info.status.text.slice(span.start, span.end);
+      status.append(mark);
+      at = span.end;
+    }
+    status.append(info.status.text.slice(at));
+    main.append(status);
+  }
+  card.append(main);
+
+  const actions = [
+    info.phone && { href: `tel:${info.phone.replace(/[^\d+]/g, '')}`, path: PHONE_PATH, text: '撥號', label: `撥號 ${info.phone}` },
+    info.website && { href: info.website.url, path: GLOBE_PATH, text: '網站', label: `網站 ${info.website.label}` },
+    info.reviewsUrl && { href: info.reviewsUrl, path: REVIEWS_PATH, text: '評論', label: 'Google 評論' },
+  ].filter(Boolean);
+  if (actions.length) {
+    const row = doc.createElement('div');
+    row.className = 'place-map-info-actions';
+    for (const action of actions) {
+      const link = externalLink(doc, 'place-map-info-action', action.href, action.label);
+      if (action.href.startsWith('tel:')) link.removeAttribute('target');
+      const text = doc.createElement('span');
+      text.textContent = action.text;
+      link.append(svgIcon(doc, action.path), text);
+      row.append(link);
+    }
+    card.append(row);
+  }
+  return card;
+}
+
 function loadMapLibreCss(doc) {
   const href = `${MAPLIBRE_DIR}maplibre-gl.css`;
   let link = doc.querySelector(`link[href="${href}"]`);
@@ -1337,13 +1475,59 @@ export async function openPlaceMapViewer(card) {
   lost.textContent = '地圖上找不到這個地點';
   lost.hidden = true;
   let map = null;
+  let lib = null;
   const pins = [];
+  // Google's card over the place in front (placeInfo), one at a time. A tap on
+  // the map elsewhere puts it away; its pin brings it back.
+  let info = null;
+  let infoFor = -1;
+  let movedByHand = false;
+  const hideInfo = () => {
+    infoFor = -1;
+    info?.remove();
+    info = null;
+  };
+  // Pan the card into view when it lands out of sight, unless a finger has moved the map since.
+  const keepInSight = (element) => {
+    const check = () => {
+      if (movedByHand || viewer !== record || !element.isConnected) return;
+      const box = element.getBoundingClientRect();
+      const frame = overlay.getBoundingClientRect();
+      const top = close.getBoundingClientRect().bottom + 8;
+      const dx = box.left < frame.left + 8 ? box.left - frame.left - 8 : box.right > frame.right - 8 ? box.right - frame.right + 8 : 0;
+      const dy = box.top < top ? box.top - top : 0;
+      if (dx || dy) map.panBy([dx, dy], { duration: reducedMotion() ? 0 : 300 });
+    };
+    if (map.isMoving()) map.once('moveend', check);
+    else check();
+  };
+  const showInfo = async (place) => {
+    if (infoFor === place.index && info) return;
+    hideInfo();
+    infoFor = place.index;
+    movedByHand = false;
+    const found = await placeInfo(place);
+    if (viewer !== record || !map || infoFor !== place.index || !found) return;
+    // MapLibre moves the wrapper; the card fades in inside it.
+    const anchor = doc.createElement('div');
+    anchor.className = 'place-map-info-anchor';
+    anchor.append(placeInfoCard(doc, found));
+    info = new lib.Marker({ element: anchor, anchor: 'bottom', offset: [0, -INFO_LIFT] })
+      .setLngLat([place.point[1], place.point[0]])
+      .addTo(map);
+    keepInSight(anchor);
+  };
   const pick = (index, scroll) => {
     showCard(cards, index, scroll);
     for (const pin of pins) pin.setAttribute('aria-pressed', String(Number(pin.dataset.index) === index));
     const place = state.located.find((p) => p.index === index);
     lost.hidden = Boolean(place);
-    if (place && map) map.easeTo({ center: [place.point[1], place.point[0]], duration: reducedMotion() ? 0 : 450 });
+    if (!place) hideInfo();
+    if (!place || !map) return;
+    // The place comes to the middle, a little low when its card will stand above it.
+    const lower = hasNoInfo(place) ? 0 : INFO_ROOM / 2;
+    map.easeTo({ center: [place.point[1], place.point[0]], offset: [0, lower], duration: reducedMotion() ? 0 : 450 });
+    void showInfo(place);
   };
   let shown = state.active ?? 0;
   const cards = placeCards(doc, state.places, (i) => {
@@ -1380,10 +1564,14 @@ export async function openPlaceMapViewer(card) {
   doc.addEventListener('keydown', onKey, true);
   doc.body.append(overlay);
   showCard(cards, shown, 'instant');
+  // Google is asked while the map loads.
+  const first = state.located.find((p) => p.index === shown);
+  if (first) void placeInfo(first);
   close.focus({ preventScroll: true });
 
   try {
-    const [lib, style] = await Promise.all([loadMapLibre(), loadStyle(themeNow()), loadMapLibreCss(doc)]);
+    let style;
+    [lib, style] = await Promise.all([loadMapLibre(), loadStyle(themeNow()), loadMapLibreCss(doc)]);
     if (viewer !== record) return;
     const lonLats = state.located.map(({ point: [lat, lon] }) => [lon, lat]);
     const span = boundsOf(lonLats);
@@ -1413,7 +1601,15 @@ export async function openPlaceMapViewer(card) {
     }
     for (const pin of pins) pin.setAttribute('aria-pressed', String(Number(pin.dataset.index) === shown));
     lost.hidden = state.located.some((p) => p.index === shown);
+    map.on('movestart', (event) => {
+      if (event.originalEvent) movedByHand = true;
+    });
+    map.on('click', (event) => {
+      if (!event.originalEvent?.target?.closest?.('.place-map-viewer-pin, .place-map-info-anchor')) hideInfo();
+    });
     overlay.dataset.state = 'ready';
+    const front = state.located.find((p) => p.index === shown);
+    if (front) void showInfo(front);
   } catch {
     teardown();
   }

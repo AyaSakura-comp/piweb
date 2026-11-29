@@ -473,6 +473,33 @@ the drawer and Life edge swipes never start from it. The tap is not the
 transcript's full-screen-reading tap (the map is `role="button"`); a map moved
 in the transcript lets go of its live map as this one opens.
 
+**Google's card** (「可以做成把一部分的Google map 資訊卡貼在這裡嗎」, 2026-11-29,
+the space above the pin in front circled on the full-screen map): on the
+full-screen map the place in front has Google Maps' card standing over its pin,
+centred, 6px above the pressed pin's head, and moving with the map
+(`placeInfoCard()`): frosted like the cards (`--bg` at 84%, 14px blur,
+12px-rounded, 200–300px wide). Google's name for it (14px, 600,
+`--text-bright`, so a different place found shows as one); the rating, five
+stars filled as far as it goes (`--star`: the map's motorway amber #f0a940 in
+dark mode, #d98a1c in light: no token has a star colour) and the count of
+reviews, then its kind (12px, `--text-2`); whether it is open, worded and
+coloured as Google does (營業中 green, 即將開始營業 amber, 已打烊 red, each a
+light and a dark colour from Google); under a hairline, borderless 44px
+accent buttons for what it has: 撥號 (`tel:`), 網站, 評論 (Google's reviews).
+The card opens the place in Google Maps. A tap on the map elsewhere puts it
+away; the pin brings it back. A place brought to the front comes to the middle
+85px low, so its card has room above it; a card that lands under ✕ or past
+a side pans the map until it is in sight, unless a finger has moved the map
+since. No pin, or nothing from Google, no card. The web tier reads the card
+from Google's keyless map embed (`/api/place-info` → `src/web/place-info.ts`,
+the ~4 KB page "Share → Embed a map" gives, which carries the card as data;
+no API key): the name with its address, and the name alone only when what it
+finds is within 5 km of the pin; a street (no rating, kind, hours or phone)
+has none. Answers are kept 15 minutes (hours go stale), none at all for an
+hour, at most three requests at once; the browser keeps them 15 minutes too
+and asks while the map loads. Only on the full-screen map: the transcript's
+map has no room for it, and piscord's live map has no such route (no card).
+
 **In Discord** (「我想要讓discord 也可以操作…操作地圖」, 2026-11-28): piscord
 posts a ```map block as a still drawn by `placeMapStill()` on its snapshot page
 (640×400, the dark map): the same pins and colours, the card of the place in
@@ -537,7 +564,7 @@ with street addresses and no map (2026-11-28, 「這個為什麼沒有地圖？�
 「不能只用 extension 的 prompt guide 他就好了嗎？像是圖片也是啊」). (2026-11-28: 「如果有偵測到地址，他就會
 embedded google map pin 著，如果有多個地址就一起 pin in same map」, 「你可以用
 system prompt drive agent 回覆的時候要滿足某種特別的格式」, 「Pi agent 就好」.)
-`test/e2e/place-map.spec.ts`, `test/pi-reply-format-extension.test.ts`.
+`test/e2e/place-map.spec.ts`, `test/place-info.test.ts`, `test/pi-reply-format-extension.test.ts`.
 
 ## Render-first replies
 

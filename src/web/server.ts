@@ -30,6 +30,7 @@ import { iconSetTarget } from './icon-set.js';
 import { logger } from '../logger.js';
 import { parseUploadMetrics } from './upload-metrics.js';
 import { sampleSystemMetrics } from './system-metrics.js';
+import { createPlaceInfoLookup, placeInfoQuery } from './place-info.js';
 import { buildQuotedDisplay, buildQuotedPrompt, normalizeQuote } from '../quoted-message.js';
 import {
   normalizeSecretInputs,
@@ -145,6 +146,9 @@ const MAX_MESSAGE_BODY_BYTES = Math.max(
 );
 
 const megabytes = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`;
+
+/** Google Maps' card for a place, kept a while (place-info.ts). */
+const placeInfo = createPlaceInfoLookup();
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -619,6 +623,24 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       'Rejected cross-origin state-changing request',
     );
     sendJson(res, 403, { error: 'Cross-origin request refused' });
+    return;
+  }
+
+  // What Google Maps says of a place, for the card over its pin on the
+  // full-screen map (place-info.ts).
+  if (method === 'GET' && path === '/api/place-info') {
+    const query = placeInfoQuery(url.searchParams);
+    if (!query) {
+      sendJson(res, 400, { error: 'Name a place' });
+      return;
+    }
+    try {
+      // (Kept here and in the page, not by the browser's cache: sendJson says no-store.)
+      sendJson(res, 200, { place: await placeInfo(query) });
+    } catch (error) {
+      logger.warn({ err: error, name: query.name }, 'Place info lookup failed');
+      sendJson(res, 502, { error: 'Google Maps did not answer' });
+    }
     return;
   }
 
