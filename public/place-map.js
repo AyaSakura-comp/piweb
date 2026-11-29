@@ -1370,13 +1370,15 @@ const INFO_KEEP_MS = 15 * 60 * 1000;
 const INFO_RETRY_MS = 20_000;
 /** The card stands this far above the place: the pressed pin (36px × 1.2) and a gap. */
 const INFO_LIFT = 50;
-/** Room a card takes above its place, kept free when a place comes to the middle. */
+/** Room a card not here yet is guessed to take above its place, kept free as the place comes. */
 const INFO_ROOM = 170;
+/** Places whose cards are asked for at once while the full-screen map is open. */
+const INFO_AHEAD = 2;
 const infoAsked = new Map();
 
 /** Google's card for a place: resolves to its info, or null when there is none to show. */
 export function placeInfo(place) {
-  const key = JSON.stringify([place.name ?? '', place.address ?? '']);
+  const key = infoKey(place);
   const kept = infoAsked.get(key);
   if (kept && performance.now() - kept.at < (kept.failed ? INFO_RETRY_MS : INFO_KEEP_MS)) return kept.asking;
   const params = new URLSearchParams({ name: place.name ?? '', address: place.address ?? '' });
@@ -1399,9 +1401,18 @@ export function placeInfo(place) {
   return entry.asking;
 }
 
-/** Known to have no card (asked, and Google had nothing): no room is kept for one. */
-function hasNoInfo(place) {
-  return infoAsked.get(JSON.stringify([place.name ?? '', place.address ?? '']))?.info === null;
+function infoKey(place) {
+  return JSON.stringify([place.name ?? '', place.address ?? '']);
+}
+
+/**
+ * Google's card for a place when it is already here: its info, null when
+ * Google has none, undefined when not asked yet, still on its way, or stale.
+ */
+function infoAtHand(place) {
+  const entry = infoAsked.get(infoKey(place));
+  if (!entry || entry.info === undefined || entry.failed) return undefined;
+  return performance.now() - entry.at < INFO_KEEP_MS ? entry.info : undefined;
 }
 
 /** Lucide icons: phone, globe, message-square; map-pin, clock, quote, tag, chevron-down. */
@@ -1432,6 +1443,15 @@ const INFO_PHOTO_GAP = 2;
 function infoPhotoUrl(base, width, height) {
   const scale = Math.min(3, Math.max(1, globalThis.devicePixelRatio || 1));
   return `${base}=w${Math.round(width * scale)}-h${Math.round(height * scale)}-p-k-no`;
+}
+
+/** The card's photos, each at its size on this screen: what the card shows and what is fetched ahead. */
+function infoPhotoUrls(doc, photos) {
+  const list = (photos ?? []).slice(0, 3);
+  if (!list.length) return [];
+  const room = Math.min(INFO_WIDTH, (doc.defaultView?.innerWidth ?? INFO_WIDTH) - 32);
+  const width = (room - INFO_PHOTO_GAP * (list.length - 1)) / list.length;
+  return list.map((base) => infoPhotoUrl(base, width, INFO_PHOTO_HEIGHT));
 }
 
 /** A line of the details: its icon, then what it says. */
@@ -1532,14 +1552,12 @@ export function placeInfoCard(doc, info, { onToggle = () => {} } = {}) {
   card.setAttribute('aria-label', `Google 地圖：${info.name}`);
   const main = externalLink(doc, 'place-map-info-main', info.mapsUrl, '');
   main.removeAttribute('aria-label');
-  const photos = (info.photos ?? []).slice(0, 3);
+  const photos = infoPhotoUrls(doc, info.photos);
   if (photos.length) {
     // Google's photos of it, side by side; one that does not load leaves the others the room.
     const strip = doc.createElement('span');
     strip.className = 'place-map-info-photos';
-    const room = Math.min(INFO_WIDTH, (doc.defaultView?.innerWidth ?? INFO_WIDTH) - 32);
-    const width = (room - INFO_PHOTO_GAP * (photos.length - 1)) / photos.length;
-    for (const base of photos) {
+    for (const url of photos) {
       const img = doc.createElement('img');
       img.alt = '';
       img.decoding = 'async';
@@ -1549,7 +1567,7 @@ export function placeInfoCard(doc, info, { onToggle = () => {} } = {}) {
         img.remove();
         if (!strip.childElementCount) strip.remove();
       });
-      img.src = infoPhotoUrl(base, width, INFO_PHOTO_HEIGHT);
+      img.src = url;
       strip.append(img);
     }
     main.append(strip);
@@ -1737,13 +1755,28 @@ export async function openPlaceMapViewer(card) {
     if (map.isMoving()) map.once('moveend', check);
     else check();
   };
-  const showInfo = async (place) => {
-    if (infoFor === place.index && info) return;
+  /**
+   * How far below the middle place-and-card stand to be in sight together:
+   * centred between ✕ and the cards, the card's top never under ✕, the pin
+   * never under the cards.
+   */
+  const lowerFor = (anchor) => {
+    const frame = overlay.getBoundingClientRect();
+    const top = close.getBoundingClientRect().bottom + 8 - frame.top;
+    const bottom = cards.getBoundingClientRect().top - 8 - frame.top;
+    const tall = INFO_LIFT + (anchor?.firstElementChild?.offsetHeight ?? 0);
+    const tip = Math.min(bottom, Math.max(top + tall, (top + bottom + tall) / 2));
+    return Math.round(tip - frame.height / 2);
+  };
+  /** The map takes the place (and its card) there: one move, or the rest of the one under way. */
+  const bringInSight = (place, anchor, duration) => {
+    map.easeTo({ center: [place.point[1], place.point[0]], offset: [0, anchor ? lowerFor(anchor) : 0], duration: reducedMotion() ? 0 : duration });
+  };
+  /** Google's card over `place`, now; the one already there when it is this place's. */
+  const putInfo = (place, found) => {
+    if (infoFor === place.index && info) return info.getElement();
     hideInfo();
     infoFor = place.index;
-    movedByHand = false;
-    const found = await placeInfo(place);
-    if (viewer !== record || !map || infoFor !== place.index || !found) return;
     // MapLibre moves the wrapper; the card fades in inside it.
     const anchor = doc.createElement('div');
     anchor.className = 'place-map-info-anchor';
@@ -1757,7 +1790,23 @@ export async function openPlaceMapViewer(card) {
     info = new lib.Marker({ element: anchor, anchor: 'bottom', offset: [0, -INFO_LIFT] })
       .setLngLat([place.point[1], place.point[0]])
       .addTo(map);
-    keepInSight(anchor);
+    return anchor;
+  };
+  /**
+   * Google's card for `place` once it answers. `bringing`: the map is on its
+   * way there, and changes course to where place and card fit; otherwise the
+   * card is only panned into sight.
+   */
+  const showInfo = async (place, { bringing = false } = {}) => {
+    if (infoFor === place.index && info) return;
+    hideInfo();
+    infoFor = place.index;
+    movedByHand = false;
+    const found = await placeInfo(place);
+    if (viewer !== record || !map || infoFor !== place.index || !found) return;
+    const anchor = putInfo(place, found);
+    if (bringing && !movedByHand) bringInSight(place, anchor, 350);
+    else keepInSight(anchor);
   };
   /** Card `index` in front: its pin stands out; another place's Google card goes. */
   const front = (index) => {
@@ -1765,14 +1814,24 @@ export async function openPlaceMapViewer(card) {
     lost.hidden = state.located.some((p) => p.index === index);
     if (infoFor !== index) hideInfo();
   };
-  /** The map goes to place `index`, and its Google card comes. */
+  /**
+   * The map goes to place `index` with its Google card (「這顯示有點lag」,
+   * 2026-11-29): a card already here goes up first and comes along in the one
+   * move; one not here yet has room guessed, and the move changes course when
+   * it comes.
+   */
   const bring = (index) => {
     const place = state.located.find((p) => p.index === index);
     if (!place || !map) return;
-    // The place comes to the middle, a little low when its card will stand above it.
-    const lower = hasNoInfo(place) ? 0 : INFO_ROOM / 2;
-    map.easeTo({ center: [place.point[1], place.point[0]], offset: [0, lower], duration: reducedMotion() ? 0 : 450 });
-    void showInfo(place);
+    movedByHand = false;
+    const found = infoAtHand(place);
+    if (found === undefined) {
+      map.easeTo({ center: [place.point[1], place.point[0]], offset: [0, INFO_ROOM / 2], duration: reducedMotion() ? 0 : 450 });
+      void showInfo(place, { bringing: true });
+      return;
+    }
+    if (!found) hideInfo();
+    bringInSight(place, found ? putInfo(place, found) : null, 450);
   };
   /** A pin tapped: its card comes, and the map goes there at once. */
   const pick = (index) => {
@@ -1815,10 +1874,33 @@ export async function openPlaceMapViewer(card) {
     doc.removeEventListener('keydown', onKey, true);
     map?.remove();
     overlay.remove();
+    photosAhead.clear();
     (back?.isConnected ? back : state.view).focus?.({ preventScroll: true });
   };
   const record = { overlay, close: teardown };
   viewer = record;
+  // Every place's card is asked for while the map is open, the one in front
+  // first, then its neighbours, a couple at a time, with its photos: a swipe
+  // or a pin then finds its card here (「這顯示有點lag」, 2026-11-29).
+  const photosAhead = new Map();
+  const askAhead = () => {
+    const queue = [...state.located].sort((a, b) => Math.abs(a.index - shown) - Math.abs(b.index - shown));
+    const next = async () => {
+      for (let place = queue.shift(); place && viewer === record; place = queue.shift()) {
+        const found = await placeInfo(place);
+        if (viewer !== record) return;
+        for (const url of infoPhotoUrls(doc, found?.photos)) {
+          if (photosAhead.has(url)) continue;
+          const img = new (doc.defaultView?.Image ?? Image)();
+          img.decoding = 'async';
+          img.referrerPolicy = 'no-referrer';
+          img.src = url;
+          photosAhead.set(url, img);
+        }
+      }
+    };
+    for (let i = 0; i < INFO_AHEAD; i++) void next();
+  };
   close.addEventListener('click', (event) => {
     event.stopPropagation();
     teardown();
@@ -1827,8 +1909,7 @@ export async function openPlaceMapViewer(card) {
   doc.body.append(overlay);
   showCard(cards, shown, 'instant');
   // Google is asked while the map loads.
-  const first = state.located.find((p) => p.index === shown);
-  if (first) void placeInfo(first);
+  askAhead();
   close.focus({ preventScroll: true });
 
   try {

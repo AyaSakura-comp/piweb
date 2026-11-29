@@ -475,8 +475,8 @@ over everything (`openPlaceMapViewer()`, z-index 110, the map's own background):
 one finger pans, two pinch, no rotation or tilt. The same pins and cards lie
 over it (cards at the foot above the safe area, at most 600px wide); the card
 the strip comes to rest on eases its place to the middle (450ms; reduced
-motion jumps) and only then is Google asked for its card (below), so a fling
-asks nothing of the places it passed; a pin tapped goes there at once. ✕ is a 44px
+motion jumps) with its Google card (below), so a fling moves nothing for the
+places it passed; a pin tapped goes there at once. ✕ is a 44px
 frosted circle at the top right, as the table and diagram viewers close there;
 the credit chip moves to the top left. Escape or ✕ closes it and the live map
 is thrown away; only one is open at a time. Its touches stop at the overlay, so
@@ -514,10 +514,16 @@ finger without moving the map (it keeps its touches only while it has more to
 scroll). Opening moves the map until the whole card is in sight; once opened,
 the next place's card comes open until 收起 (for the page's life). The card
 opens the place in Google Maps. A tap on the map elsewhere puts it
-away; the pin brings it back. A place brought to the front comes to the middle
-85px low, so its card has room above it; a card that lands under ✕ or past
-a side pans the map until it is in sight, unless a finger has moved the map
-since. No pin, or nothing from Google, no card. The web tier reads the card
+away; the pin brings it back. A place brought to the front comes with its card
+in one move (「這顯示有點lag」, 2026-11-29: the map stopped, the card came half
+a second later, its photos after it, then the map moved again): a card
+already here goes up first and the place eases to where pin and card stand
+together centred between ✕ and the cards (the card's top never under ✕, the
+pin never under the cards); a card not here yet has 85px of room guessed
+below the middle, and the move changes course to that place once it comes. A
+card shown otherwise (the map just opened, 更多 opened) that lands under ✕ or
+past a side pans the map until it is in sight, unless a finger has moved the
+map since. No pin, or nothing from Google, no card. The web tier reads the card
 from Google's keyless map embed (`/api/place-info` → `src/web/place-info.ts`,
 the ~4 KB page "Share → Embed a map" gives, which carries the card as data;
 no API key): the name with its address, and the name alone only when what it
@@ -526,8 +532,11 @@ has none. The photos, description, review lines and mentions come from the
 place data Google Maps' own page loads (`/maps/preview/place`, asked by the
 place's id from the embed, ~30 KB, ~0.2 s); when it does not answer, the card
 is the embed's alone. Answers are kept 15 minutes (hours go stale), none at all for an
-hour, at most three requests at once; the browser keeps them 15 minutes too
-and asks while the map loads. Only on the full-screen map: the transcript's
+hour, at most three requests at once; the browser keeps them 15 minutes too.
+As the full-screen map opens, every place's card is asked for, the one in
+front first, then its neighbours, two at a time, and each card's photos are
+fetched at the size it shows them, so a swipe or a pin finds its card, photos
+and all, already here; each place is asked once. Only on the full-screen map: the transcript's
 map has no room for it, and piscord's live map has no such route (no card).
 
 **In Discord** (「我想要讓discord 也可以操作…操作地圖」, 2026-11-28): piscord

@@ -558,8 +558,10 @@ test("Google's card for the place in front stands over its pin on the full-scree
     ['https://search.google.com/local/reviews?placeid=ChIJl72Gt4WVbjQRfEgA6CpoQiI', '_blank', 44],
     [null, null, 44],
   ]);
-  // Asked once, with where the map pinned it.
-  expect(asked).toEqual([{ name: '中埔穀倉農創園區', address: '嘉義縣中埔鄉頂山門36號', near: '23.44700,120.49400' }]);
+  // Asked with where the map pinned it; every place's card is asked for as the
+  // map opens, the one in front first, each once.
+  expect(asked[0]).toEqual({ name: '中埔穀倉農創園區', address: '嘉義縣中埔鄉頂山門36號', near: '23.44700,120.49400' });
+  await expect.poll(() => asked.map((a) => a.name)).toEqual(['中埔穀倉農創園區', '總爺藝文中心', '府城市集']);
 
   // Over the pressed pin, centred on it, in sight under ✕ and above the cards.
   await page.waitForTimeout(500);
@@ -592,9 +594,9 @@ test("Google's card for the place in front stands over its pin on the full-scree
   await toCard(1);
   await expect(viewer.locator('.place-map-marker[aria-pressed="true"]')).toHaveText('2');
   await expect(google).toHaveCount(0);
-  await expect.poll(() => asked.map((a) => a.name)).toEqual(['中埔穀倉農創園區', '總爺藝文中心']);
   await page.waitForTimeout(300);
   await expect(google).toHaveCount(0);
+  expect(asked.map((a) => a.name)).toEqual(['中埔穀倉農創園區', '總爺藝文中心', '府城市集']);
 
   // The third: rated, closed, only its reviews to open.
   await toCard(2);
@@ -675,7 +677,9 @@ test("Google's card: its photos and what it is; 更多 opens the rest, scrolling
   });
   expect(shown[0].left).toBeCloseTo(box.x + 1, 0);
   expect(shown[2].right).toBeCloseTo(box.x + box.width - 1, 0);
-  expect(photosAsked).toHaveLength(3);
+  // Each asked of Google once (fetched ahead, the card's own are the same).
+  expect(photosAsked.filter((url) => url.includes('/barn-'))).toHaveLength(3);
+  expect(new Set(photosAsked).size).toBe(photosAsked.length);
   // What it is, under its rating; 更多 among its buttons, the rest not shown yet.
   await expect(google.locator('.place-map-info-summary')).toHaveText('老穀倉改建的文創園區');
   await expect(google.locator('.place-map-info-action')).toHaveText(['撥號', '網站', '評論', '更多']);
@@ -755,6 +759,7 @@ test("Google's card: its photos and what it is; 更多 opens the rest, scrolling
   await expect(more.locator('.place-map-info-row')).toHaveText(['700臺南市中西區民族路二段76號']);
   await expect(google.locator('.place-map-info-photos img')).toHaveCount(1);
   await expect.poll(async () => (await google.locator('.place-map-info-photos img').boundingBox())?.width).toBeCloseTo(box.width - 2, 0);
+  expect((await google.locator('.place-map-info-photos img').boundingBox())!.height).toBeCloseTo(92, 0);
   // 收起, and the next card comes closed.
   await google.locator('.place-map-info-toggle').click();
   await expect(more).toBeHidden();
@@ -774,6 +779,100 @@ test("Google's card: its photos and what it is; 更多 opens the rest, scrolling
   expect(errors).toEqual([]);
 });
 
+test('a card already asked comes with the map in one move, place and card in sight together', async ({ page }, info) => {
+  // 「這顯示有點lag」 (2026-11-29, iPhone sideways): the map went to a place and
+  // stopped, Google's card came half a second later, its photos after it, and
+  // then the map moved again to make room.
+  await page.setViewportSize({ width: 951, height: 669 });
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await fakeServices(page);
+  await routeApi(page, reply(REPLY));
+  const asked = await fakeGoogleCards(page);
+  const photosAsked = await fakeGooglePhotos(page);
+  await open(page);
+  const card = page.locator('#messages .place-map');
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+  await card.locator('.place-map-view').click({ position: { x: 22, y: 22 } });
+  const viewer = page.locator('.place-map-viewer');
+  await expect(viewer).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+  await expect(viewer.locator('.place-map-info-name')).toHaveText('中埔穀倉農創園區');
+  // Every place's card asked for as the map opened, and the photos they have.
+  await expect.poll(() => asked.length).toBe(3);
+  await expect.poll(() => photosAsked.filter((url) => /market-1|broken/.test(url)).length).toBe(2);
+
+  /** Every frame from now for `ms`: the card (name, top), the pressed pin, ✕ and the cards. */
+  const watch = (ms: number, then: string) =>
+    viewer.evaluate(
+      async (overlay, [ms, then]) => {
+        const frames: Array<{ t: number; name: string | null; photos: boolean; top: number | null; pin: number; x: number }> = [];
+        const t0 = performance.now();
+        new Function('overlay', then)(overlay);
+        while (performance.now() - t0 < ms) {
+          await new Promise((done) => requestAnimationFrame(done));
+          const card = overlay.querySelector('.place-map-info');
+          const pin = overlay.querySelector('.place-map-marker[aria-pressed="true"] .place-map-marker-shape')!.getBoundingClientRect();
+          const imgs = [...overlay.querySelectorAll<HTMLImageElement>('.place-map-info-photos img')];
+          frames.push({
+            t: Math.round(performance.now() - t0),
+            name: card?.querySelector('.place-map-info-name')?.textContent ?? null,
+            photos: imgs.length > 0 && imgs.every((img) => img.complete && img.naturalWidth > 0),
+            top: card ? card.getBoundingClientRect().top : null,
+            pin: pin.bottom,
+            x: pin.left + pin.width / 2,
+          });
+        }
+        return frames;
+      },
+      [ms, then] as const,
+    );
+  const toCard = (n: number) =>
+    `const strip = overlay.querySelector('.place-map-cards');
+     const items = strip.querySelectorAll('.place-map-card');
+     strip.scrollTo({ left: items[${n}].offsetLeft - items[0].offsetLeft, behavior: 'instant' });`;
+  /** Frames in which the pin moved from the one before. */
+  const moving = (frames: Awaited<ReturnType<typeof watch>>) =>
+    frames.map((f, i) => i > 0 && (Math.abs(f.pin - frames[i - 1].pin) > 0.5 || Math.abs(f.x - frames[i - 1].x) > 0.5));
+
+  // To the third card: its card is up, photos and all, before the map moves,
+  // and the map moves once.
+  let frames = await watch(1500, toCard(2));
+  let moves = moving(frames);
+  const first = moves.indexOf(true);
+  expect(first).toBeGreaterThan(0);
+  expect(frames[first].name).toBe('府城市集');
+  expect(frames[first].photos).toBe(true);
+  const last = moves.lastIndexOf(true);
+  // One move: no frame still in between its first and last.
+  const stills = moves.slice(first, last + 1).filter((m) => !m).length;
+  expect(stills).toBeLessThanOrEqual(2);
+  expect(frames[last].t - frames[first].t).toBeLessThan(700);
+  let at = await cardOverPin(page);
+  expect(at.card!.top).toBeGreaterThanOrEqual(at.close!.bottom + 7);
+  expect(at.pin!.bottom).toBeLessThan(at.cards!.top);
+  expect(Math.abs(at.card!.x - at.pin!.x)).toBeLessThan(1.5);
+  await page.screenshot({ path: info.outputPath('one-move-closed.png') });
+
+  // 更多 opened, a taller card: back to the first place, still one move, all of it in sight.
+  await viewer.locator('.place-map-info-toggle').click();
+  await page.waitForTimeout(600);
+  frames = await watch(1500, toCard(0));
+  moves = moving(frames);
+  const from = moves.indexOf(true);
+  expect(frames[from].name).toBe('中埔穀倉農創園區');
+  expect(frames[from].photos).toBe(true);
+  expect(moves.slice(from, moves.lastIndexOf(true) + 1).filter((m) => !m).length).toBeLessThanOrEqual(2);
+  expect(frames[moves.lastIndexOf(true)].t - frames[from].t).toBeLessThan(700);
+  at = await cardOverPin(page);
+  expect(at.card!.top).toBeGreaterThanOrEqual(at.close!.bottom + 7);
+  expect(at.pin!.bottom).toBeLessThan(at.cards!.top);
+  await page.screenshot({ path: info.outputPath('one-move-open.png') });
+  // Nothing was asked twice.
+  expect(asked.map((a) => a.name).sort()).toEqual(['中埔穀倉農創園區', '府城市集', '總爺藝文中心'].sort());
+  await page.keyboard.press('Escape');
+  expect(errors).toEqual([]);
+});
+
 test("no card where the web tier has none to give (piscord's live map, Google not answering)", async ({ page }) => {
   await fakeServices(page);
   await routeApi(page, reply(REPLY));
@@ -788,13 +887,14 @@ test("no card where the web tier has none to give (piscord's live map, Google no
   await card.locator('.place-map-view').click({ position: { x: 22, y: 22 } });
   const viewer = page.locator('.place-map-viewer');
   await expect(viewer).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
-  await expect.poll(() => asked).toBe(1);
+  // Each place asked once as the map opens.
+  await expect.poll(() => asked).toBe(3);
   await page.waitForTimeout(300);
   await expect(viewer.locator('.place-map-info')).toHaveCount(0);
   // Not asked again at once when the place comes back (a while later it is).
   await viewer.locator('.place-map-marker', { hasText: '1' }).click();
   await page.waitForTimeout(300);
-  expect(asked).toBe(1);
+  expect(asked).toBe(3);
   await expect(viewer.locator('.place-map-info')).toHaveCount(0);
 });
 
@@ -1136,8 +1236,8 @@ test('a fling through the cards moves the map once they rest, to the card they s
   await page.waitForTimeout(800);
   expect(await pinsAt()).toEqual(rested);
 
-  // Full screen, a fling back to the first card asks Google of that one, not
-  // of the second it passed.
+  // Full screen, a fling back to the first card: its card (asked as the map
+  // opened, like every place's, each once) comes, the map takes it to the middle.
   await page.waitForTimeout(1000);
   await fingers.tap(on(22, 22));
   const viewer = page.locator('.place-map-viewer');
@@ -1147,7 +1247,7 @@ test('a fling through the cards moves the map once they rest, to the card they s
   await expect(viewer.locator('.place-map-info-name')).toHaveText('中埔穀倉農創園區', { timeout: 5_000 });
   await expect(viewer.locator('.place-map-marker[aria-pressed="true"]')).toHaveText('1');
   await page.waitForTimeout(700);
-  expect(asked.map((a) => a.name)).toEqual(['府城市集', '中埔穀倉農創園區']);
+  expect(asked.map((a) => a.name)).toEqual(['府城市集', '總爺藝文中心', '中埔穀倉農創園區']);
   const middle = await viewer.evaluate((overlay) => {
     const pin = overlay.querySelector('.place-map-marker[aria-pressed="true"]')!.getBoundingClientRect();
     const frame = overlay.getBoundingClientRect();
