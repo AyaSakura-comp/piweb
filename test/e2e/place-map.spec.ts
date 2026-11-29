@@ -849,6 +849,131 @@ test('the map in the transcript moves under the fingers where it is, one live ma
   expect(errors).toEqual([]);
 });
 
+// iPhone recording, 2026-11-29 (「他會亂移動」, a reply's map on a phone held
+// sideways, its cards flung through): the map set off to every place a fling
+// passed and was left at one on the way, the card in front another's; and it was
+// narrower than its frame, an empty band down its right. The map moves once the
+// cards are at rest, to the one they stopped on (full screen, Google is asked of
+// that one alone), and fills its frame.
+test('a fling through the cards moves the map once they rest, to the card they stopped on', async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.setViewportSize({ width: 867, height: 669 });
+  await fakeServices(page);
+  await routeApi(page, reply(REPLY));
+  const asked = await fakeGoogleCards(page);
+  await open(page);
+  const card = page.locator('#messages .place-map');
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+  await card.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  await page.waitForTimeout(300);
+
+  // The map is as wide as its frame (here wider than its height lets 4:3 be).
+  const sizes = await card.evaluate((el) => {
+    const view = el.querySelector<HTMLElement>('.place-map-view')!;
+    const image = el.querySelector<HTMLElement>('.place-map-image')!;
+    return { frame: el.clientWidth, view: view.clientWidth, height: view.clientHeight, image: image.getBoundingClientRect().width };
+  });
+  expect(sizes.frame).toBeGreaterThan(sizes.height * (4 / 3) + 20);
+  expect(sizes.view).toBe(sizes.frame);
+  expect(Math.abs(sizes.image - sizes.frame)).toBeLessThan(1);
+  await page.screenshot({ path: info.outputPath('fling-sideways.png') });
+
+  // Zoomed in on the first place, the other two out of sight.
+  const fingers = await touchscreen(page);
+  const box = (await card.locator('.place-map-view').boundingBox())!;
+  const pinsAt = () =>
+    card.evaluate((el) =>
+      [...el.querySelectorAll<HTMLElement>('.place-map-marker')].map((pin) => [parseFloat(pin.style.left), parseFloat(pin.style.top)]),
+    );
+  const cardsTop = await card.evaluate(
+    (el) => el.querySelector('.place-map-cards')!.getBoundingClientRect().top - el.querySelector('.place-map-view')!.getBoundingClientRect().top,
+  );
+  const inSight = ([x, y]: number[]) => x >= 14 && x <= box.width - 14 && y >= 40 && y <= cardsTop;
+  const [first] = await pinsAt();
+  const on = (x: number, y: number): [number, number] => [box.x + x, box.y + y];
+  for (let i = 0; i < 3 && (await pinsAt()).slice(1).some(inSight); i++) {
+    const [x, y] = (await pinsAt())[0];
+    await fingers.down([on(x - 20, y), on(x + 20, y)]);
+    await fingers.move([on(x - 20, y), on(x + 20, y)], [on(x - 60, y), on(x + 60, y)], 10);
+    await fingers.up();
+    await page.waitForTimeout(500);
+  }
+  await expect(card).toHaveAttribute('data-live', 'true', { timeout: 5_000 });
+  expect((await pinsAt()).map(inSight)).toEqual([true, false, false]);
+  expect(first).toBeTruthy();
+
+  // Flung from the first card to the third, past the second.
+  const frames = await card.evaluate(async (el) => {
+    const strip = el.querySelector<HTMLElement>('.place-map-cards')!;
+    const items = strip.querySelectorAll<HTMLElement>('.place-map-card');
+    const pins = () => [...el.querySelectorAll<HTMLElement>('.place-map-marker')].map((p) => [parseFloat(p.style.left), parseFloat(p.style.top)]);
+    const seen: Array<{ t: number; left: number; pins: number[][]; front: string | null }> = [];
+    const t0 = performance.now();
+    strip.scrollTo({ left: items[2].offsetLeft - items[0].offsetLeft, behavior: 'smooth' });
+    await new Promise<void>((done) => {
+      const step = () => {
+        seen.push({
+          t: performance.now() - t0,
+          left: strip.scrollLeft,
+          pins: pins(),
+          front: el.querySelector('.place-map-marker[aria-pressed="true"]')?.textContent ?? null,
+        });
+        if (performance.now() - t0 < 2500) requestAnimationFrame(step);
+        else done();
+      };
+      requestAnimationFrame(step);
+    });
+    return seen;
+  });
+  const lastMove = frames.findLastIndex((f, i) => i > 0 && f.left !== frames[i - 1].left);
+  // (A fling: the strip moved over several frames, the second card in front on the way.)
+  expect(lastMove).toBeGreaterThan(5);
+  expect(frames.some((f) => f.front === '2')).toBe(true);
+  // The map stayed where it was all the while the cards moved...
+  const start = frames[0].pins;
+  for (const f of frames.slice(0, lastMove + 1))
+    expect(f.pins.every(([x, y], i) => Math.abs(x - start[i][0]) < 0.5 && Math.abs(y - start[i][1]) < 0.5)).toBe(true);
+  // ...and then went to the third place, the one in front.
+  const end = frames.at(-1)!;
+  expect(end.front).toBe('3');
+  expect(end.pins.map(inSight)[2]).toBe(true);
+  expect(await inFront(page)).toEqual({ shown: 2, active: 2, pressed: '3' });
+  await page.screenshot({ path: info.outputPath('fling-rested.png') });
+
+  // A swipe let go of, back on the same card, moves nothing.
+  const rested = await pinsAt();
+  await card.locator('.place-map-cards').evaluate(async (strip) => {
+    strip.scrollBy({ left: -60, behavior: 'instant' });
+    await new Promise((done) => setTimeout(done, 50));
+    strip.scrollBy({ left: 60, behavior: 'instant' });
+  });
+  await page.waitForTimeout(800);
+  expect(await pinsAt()).toEqual(rested);
+
+  // Full screen, a fling back to the first card asks Google of that one, not
+  // of the second it passed.
+  await page.waitForTimeout(1000);
+  await fingers.tap(on(22, 22));
+  const viewer = page.locator('.place-map-viewer');
+  await expect(viewer).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+  await expect(viewer.locator('.place-map-info-name')).toHaveText('府城市集');
+  await viewer.locator('.place-map-cards').evaluate((strip) => strip.scrollTo({ left: 0, behavior: 'smooth' }));
+  await expect(viewer.locator('.place-map-info-name')).toHaveText('中埔穀倉農創園區', { timeout: 5_000 });
+  await expect(viewer.locator('.place-map-marker[aria-pressed="true"]')).toHaveText('1');
+  await page.waitForTimeout(700);
+  expect(asked.map((a) => a.name)).toEqual(['府城市集', '中埔穀倉農創園區']);
+  const middle = await viewer.evaluate((overlay) => {
+    const pin = overlay.querySelector('.place-map-marker[aria-pressed="true"]')!.getBoundingClientRect();
+    const frame = overlay.getBoundingClientRect();
+    return pin.left + pin.width / 2 - (frame.left + frame.width / 2);
+  });
+  expect(Math.abs(middle)).toBeLessThan(30);
+  await page.screenshot({ path: info.outputPath('fling-full-screen.png') });
+  await page.keyboard.press('Escape');
+  expect(errors).toEqual([]);
+});
+
 // iPhone recording, 2026-11-28 (「他不會自己切」): two toy factories on neighbouring
 // streets; the second line held two addresses and a 鄰, so nothing found it and a
 // swipe to its card left the map as it was. Its street is found now, and the two

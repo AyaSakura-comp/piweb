@@ -3767,6 +3767,10 @@ html.keyboard-shell .life-edge-hint {
 
 .place-map-view {
   position: relative;
+  /* Across the whole frame: without it, a frame wider than its height allows
+     (a phone sideways, 560px) got a narrower map (max-height × the ratio, 480px)
+     and an empty band on its right (iPhone recording 2026-11-29). */
+  width: 100%;
   aspect-ratio: 16 / 10;
   min-height: 200px;
   max-height: 320px;

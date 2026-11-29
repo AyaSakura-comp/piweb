@@ -382,7 +382,9 @@ foot, a card per place (`public/place-map.js`, from `renderCode()` in
 `public/markdown.js`, so assistant replies, other events and Dashboard panes
 alike). The frame is 14px-rounded with a 1px `--border`, at most 560px wide.
 
-- **Map** (one place 16:10, 200–320px; several 4:3 up to 360px): OpenFreeMap's
+- **Map** (one place 16:10, 200–320px; several 4:3 up to 360px; always the
+  frame's full width, the height capped rather than the width narrowed: a
+  560px frame sideways got a 480px map and an empty band, 2026-11-29): OpenFreeMap's
   vector map recoloured by `tone()` (「而且地圖顏色好怪」, 2026-11-28: fiord's blue
   land and teal labels clashed with the neutral greys; then 「至少道路顏色什麼的要
   可以區分吧？什麼都看不懂」: all-grey hid which line was a highway, a road or a
@@ -417,7 +419,13 @@ alike). The frame is 14px-rounded with a 1px `--border`, at most 560px wide.
   accent. The card opens the place in Google Maps (the app on a phone); the
   arrow opens directions to it. One card is in view; several snap one at a time
   with the next peeking in 26px from the right, and the pins follow the swipe.
-  The strip keeps its touches (`touchstart` stops there), so a swipe near the
+  Only the card the strip comes to rest on moves a map (no finger on it and no
+  scroll for 140ms, or `scrollend`): a fling passes cards (their pins stand out
+  in turn) without sending the map to each, and a swipe let go of, back on the
+  same card, moves nothing (「他會亂移動」, iPhone recording 2026-11-29: the map
+  set off to every place a fling passed and was left at one on the way, the
+  card in front another's). A pin tapped scrolls the strip to its card without
+  the cards passed coming to the front. The strip keeps its touches (`touchstart` stops there), so a swipe near the
   screen's edge moves the cards, not the drawer or Life. A place that could not
   be found keeps its card with an outline number and no pin; if none is found
   (or no map can be drawn) the cards stand alone one under another, hairline
@@ -438,10 +446,11 @@ and once the map is live (moved) a trackpad pinch (or ⌘/Ctrl and the wheel)
 zooms it: its wheel listener, which must be able to cancel, is there only while the
 map is live (as are MapLibre's own on its map), so a resting map never holds a
 scroll for the main thread (its pointer listeners never hold one, its
-`touchstart` is passive). Zoom stays within 2–19. A card brought to the front
-whose place is out of sight (above the cards, 14px in from the sides, 40px
-from the top) eases it into the middle above the cards (450ms; reduced motion
-jumps); a map framing every place makes nothing. Its touches stop at the map,
+`touchstart` is passive). Zoom stays within 2–19. Cards come to rest on a
+place out of sight (above the cards, 14px in from the sides, 40px from the
+top), or while the map is still on its way somewhere, and the map eases it
+into the middle above the cards (450ms; reduced motion jumps); a map framing
+every place makes nothing. Its touches stop at the map,
 so the drawer and Life edge swipes and a Dashboard pane's pinch never start
 from it, and a tap on it is not the transcript's tap for full-screen reading.
 
@@ -464,8 +473,10 @@ expand mark at its top left says so: a 28px frosted circle, a 44px target;
 Enter on the focused map too) opens it as a live map
 over everything (`openPlaceMapViewer()`, z-index 110, the map's own background):
 one finger pans, two pinch, no rotation or tilt. The same pins and cards lie
-over it (cards at the foot above the safe area, at most 600px wide); a card in
-front eases its place to the middle (450ms; reduced motion jumps). ✕ is a 44px
+over it (cards at the foot above the safe area, at most 600px wide); the card
+the strip comes to rest on eases its place to the middle (450ms; reduced
+motion jumps) and only then is Google asked for its card (below), so a fling
+asks nothing of the places it passed; a pin tapped goes there at once. ✕ is a 44px
 frosted circle at the top right, as the table and diagram viewers close there;
 the credit chip moves to the top left. Escape or ✕ closes it and the live map
 is thrown away; only one is open at a time. Its touches stop at the overlay, so

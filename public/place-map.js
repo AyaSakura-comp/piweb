@@ -697,7 +697,7 @@ const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: re
  * The place in front: its card is the one shown (scrolled to when `scroll`),
  * its pin stands out. A pin tap and a swipe through the cards both land here.
  */
-function select(card, index, { scroll = false, reveal = false } = {}) {
+function select(card, index, { scroll = false } = {}) {
   const state = states.get(card);
   if (!state) return;
   state.active = index;
@@ -705,13 +705,12 @@ function select(card, index, { scroll = false, reveal = false } = {}) {
   for (const pin of state.pins.children) pin.setAttribute('aria-pressed', String(Number(pin.dataset.index) === index));
   // A place with no pin says so over the map, rather than the map just not changing.
   state.lost.hidden = !state.cards.children[index]?.dataset.unlocated;
-  if (reveal) bringIntoSight(card, index);
 }
 
 /**
- * A card brought to the front on a map moved away from its place: the map
- * eases the place into the middle above the cards. (Framing every place, the
- * picture already shows it, and nothing is made.)
+ * The cards came to rest on a place the map has moved away from: the map
+ * eases it into the middle above the cards. (Framing every place, the picture
+ * already shows it, and nothing is made.)
  */
 function bringIntoSight(card, index) {
   const state = states.get(card);
@@ -722,7 +721,9 @@ function bringIntoSight(card, index) {
   const y = parseFloat(pin.style.top);
   const height = state.view.clientHeight;
   const above = height - state.cards.offsetHeight - CARD_CLEARANCE;
-  if (x >= 14 && x <= state.view.clientWidth - 14 && y >= 40 && y <= above) return;
+  // (A map still on its way somewhere is not where its pins are now.)
+  const moving = state.live?.shown && state.live.map.isMoving();
+  if (!moving && x >= 14 && x <= state.view.clientWidth - 14 && y >= 40 && y <= above) return;
   const [lat, lon] = state.located[i].point;
   const ease = (map) => {
     map.easeTo({ center: [lon, lat], offset: [0, -(height - above) / 2], duration: reducedMotion() ? 0 : 450 });
@@ -820,11 +821,19 @@ function externalLink(doc, className, href, label) {
   return link;
 }
 
+/** The strip is at rest once it has not moved for this long, no finger on it. */
+const STRIP_REST_MS = 140;
+/** The card a strip is being scrolled to by the code (a pin tapped), until it is there. */
+const stripAims = new WeakMap();
+
 /**
  * The places as cards, one in view at a time over a map's foot; a swipe brings
- * the next. `onShown(i)` hears which card is in front as the strip settles.
+ * the next. `onShown(i)` hears which card is in front as the strip moves, and
+ * `onRest(i)` the one it came to rest on: only that one moves a map. (Moving
+ * the map to every card a fling passed sent it to each place in turn, and it
+ * was left at one on the way: 「他會亂移動」, 2026-11-29.)
  */
-function placeCards(doc, places, onShown) {
+function placeCards(doc, places, onShown, onRest = () => {}) {
   const cards = doc.createElement('div');
   cards.className = 'place-map-cards';
   cards.setAttribute('role', 'list');
@@ -856,27 +865,82 @@ function placeCards(doc, places, onShown) {
     item.append(main, go);
     cards.append(item);
   }
+  const nearest = () => {
+    const start = cards.firstElementChild.offsetLeft;
+    let found = 0;
+    let distance = Infinity;
+    [...cards.children].forEach((item, i) => {
+      const d = Math.abs(item.offsetLeft - start - cards.scrollLeft);
+      if (d < distance) [found, distance] = [i, d];
+    });
+    return found;
+  };
+  // At rest: no finger on the strip, and no scroll for a moment (a fling and
+  // the snap after it scroll every frame), or `scrollend` where there is one.
+  let held = false;
+  let moved = false;
+  let still = 0;
+  // The card it last came to rest on, and whether another has been in front since.
+  let rested = 0;
+  let wandered = false;
+  const rest = () => {
+    clearTimeout(still);
+    if (held || !moved) return;
+    moved = false;
+    const aim = stripAims.get(cards);
+    stripAims.delete(cards);
+    const i = nearest();
+    const went = wandered || i !== rested;
+    rested = i;
+    wandered = false;
+    onShown(i);
+    // Not when it is back where it was (a swipe let go of), nor when the code
+    // scrolled it there (a pin tapped, the map opened full screen): that has
+    // done what the card asks.
+    if (went && i !== aim) onRest(i);
+  };
+  const restSoon = () => {
+    clearTimeout(still);
+    still = setTimeout(rest, STRIP_REST_MS);
+  };
   // A swipe on the cards is theirs: not the transcript's drawer or Life edge.
-  cards.addEventListener('touchstart', (event) => event.stopPropagation(), { passive: true });
+  cards.addEventListener(
+    'touchstart',
+    (event) => {
+      event.stopPropagation();
+      held = true;
+      clearTimeout(still);
+      // The finger takes over from a scroll to a tapped pin's card.
+      stripAims.delete(cards);
+    },
+    { passive: true },
+  );
+  const lift = (event) => {
+    if (event.touches.length) return;
+    held = false;
+    if (moved) restSoon();
+  };
+  cards.addEventListener('touchend', lift, { passive: true });
+  cards.addEventListener('touchcancel', lift, { passive: true });
   let frame = 0;
   cards.addEventListener(
     'scroll',
     () => {
+      moved = true;
+      restSoon();
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        const start = cards.firstElementChild.offsetLeft;
-        let nearest = 0;
-        let distance = Infinity;
-        [...cards.children].forEach((item, i) => {
-          const d = Math.abs(item.offsetLeft - start - cards.scrollLeft);
-          if (d < distance) [nearest, distance] = [i, d];
-        });
-        onShown(nearest);
+        const i = nearest();
+        if (i !== rested) wandered = true;
+        // Scrolled by the code to a tapped pin's card, the cards it passes are not in front.
+        const aim = stripAims.get(cards);
+        if (aim === undefined || aim === i) onShown(i);
       });
     },
     { passive: true },
   );
+  cards.addEventListener('scrollend', rest);
   return cards;
 }
 
@@ -888,10 +952,11 @@ function showCard(cards, index, scroll) {
   });
   if (!scroll) return;
   const target = cards.children[index];
-  cards.scrollTo({
-    left: target.offsetLeft - cards.firstElementChild.offsetLeft,
-    behavior: scroll === 'instant' || reducedMotion() ? 'auto' : 'smooth',
-  });
+  // (The last card cannot come all the way to the start.)
+  const left = Math.min(target.offsetLeft - cards.firstElementChild.offsetLeft, cards.scrollWidth - cards.clientWidth);
+  if (Math.abs(cards.scrollLeft - left) < 1) return;
+  stripAims.set(cards, index);
+  cards.scrollTo({ left, behavior: scroll === 'instant' || reducedMotion() ? 'auto' : 'smooth' });
 }
 
 function marker(doc, place, onPick) {
@@ -1517,22 +1582,42 @@ export async function openPlaceMapViewer(card) {
       .addTo(map);
     keepInSight(anchor);
   };
-  const pick = (index, scroll) => {
-    showCard(cards, index, scroll);
+  /** Card `index` in front: its pin stands out; another place's Google card goes. */
+  const front = (index) => {
     for (const pin of pins) pin.setAttribute('aria-pressed', String(Number(pin.dataset.index) === index));
+    lost.hidden = state.located.some((p) => p.index === index);
+    if (infoFor !== index) hideInfo();
+  };
+  /** The map goes to place `index`, and its Google card comes. */
+  const bring = (index) => {
     const place = state.located.find((p) => p.index === index);
-    lost.hidden = Boolean(place);
-    if (!place) hideInfo();
     if (!place || !map) return;
     // The place comes to the middle, a little low when its card will stand above it.
     const lower = hasNoInfo(place) ? 0 : INFO_ROOM / 2;
     map.easeTo({ center: [place.point[1], place.point[0]], offset: [0, lower], duration: reducedMotion() ? 0 : 450 });
     void showInfo(place);
   };
+  /** A pin tapped: its card comes, and the map goes there at once. */
+  const pick = (index) => {
+    shown = index;
+    showCard(cards, index, true);
+    front(index);
+    bring(index);
+  };
   let shown = state.active ?? 0;
-  const cards = placeCards(doc, state.places, (i) => {
-    if (i !== shown) pick((shown = i), false);
-  });
+  // A swipe through the cards only shows which is in front; the map moves
+  // once they are at rest, to the one they stopped on.
+  const cards = placeCards(
+    doc,
+    state.places,
+    (i) => {
+      if (i === shown) return;
+      shown = i;
+      showCard(cards, i, false);
+      front(i);
+    },
+    bring,
+  );
   state.places.forEach((_, i) => {
     if (state.cards.children[i]?.dataset.unlocated) cards.children[i].dataset.unlocated = 'true';
   });
@@ -1591,7 +1676,7 @@ export async function openPlaceMapViewer(card) {
     map.touchZoomRotate.disableRotation();
     if (single) map.jumpTo({ center: lonLats[0], zoom: 15, padding: { top: 0, left: 0, right: 0, bottom: padding.bottom - 26 } });
     for (const place of state.located) {
-      const pin = marker(doc, place, (i) => pick((shown = i), true));
+      const pin = marker(doc, place, pick);
       pins.push(pin);
       // MapLibre moves the wrapper; the pin keeps its own scale for the place in front.
       const wrap = doc.createElement('div');
@@ -1761,9 +1846,16 @@ export function renderPlaceMap(code, doc = document) {
     if (event.key === 'Enter' || event.key === ' ') open(event);
   });
 
-  const cards = placeCards(doc, places, (i) => {
-    if (card.dataset.state !== 'list' && i !== states.get(card).active) select(card, i, { reveal: true });
-  });
+  const cards = placeCards(
+    doc,
+    places,
+    (i) => {
+      if (card.dataset.state !== 'list' && i !== states.get(card).active) select(card, i);
+    },
+    (i) => {
+      if (card.dataset.state === 'ready') bringIntoSight(card, i);
+    },
+  );
 
   card.append(view, cards);
   states.set(card, {
