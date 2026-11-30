@@ -31,6 +31,7 @@ import { logger } from '../logger.js';
 import { parseUploadMetrics } from './upload-metrics.js';
 import { sampleSystemMetrics } from './system-metrics.js';
 import { createPlaceInfoLookup, placeInfoQuery } from './place-info.js';
+import { createLinkViewer, linkViewUrl } from './link-view.js';
 import { buildQuotedDisplay, buildQuotedPrompt, normalizeQuote } from '../quoted-message.js';
 import {
   normalizeSecretInputs,
@@ -149,6 +150,8 @@ const megabytes = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`;
 
 /** Google Maps' card for a place, kept a while (place-info.ts). */
 const placeInfo = createPlaceInfoLookup();
+/** What a link is, for the viewer that opens it inside the app (link-view.ts). */
+const linkView = createLinkViewer();
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -640,6 +643,23 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     } catch (error) {
       logger.warn({ err: error, name: query.name }, 'Place info lookup failed');
       sendJson(res, 502, { error: 'Google Maps did not answer' });
+    }
+    return;
+  }
+
+  // A link opened inside the app: whether its site can be shown in a frame,
+  // else its page without scripts, else only the browser (link-view.ts).
+  if (method === 'GET' && path === '/api/link-view') {
+    const target = linkViewUrl(url.searchParams);
+    if (!target) {
+      sendJson(res, 400, { error: 'Not a web address' });
+      return;
+    }
+    try {
+      sendJson(res, 200, { view: await linkView(target) });
+    } catch (error) {
+      logger.info({ err: error }, 'Link view fetch failed');
+      sendJson(res, 502, { error: 'The site did not answer' });
     }
     return;
   }

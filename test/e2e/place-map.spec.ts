@@ -898,6 +898,64 @@ test("no card where the web tier has none to give (piscord's live map, Google no
   await expect(viewer.locator('.place-map-info')).toHaveCount(0);
 });
 
+// 「每次點開連接都不知道怎麼返回piweb」 (2026-11-30): in the Home Screen app the
+// card's 網站 opens in piweb's own viewer, over the map (link-viewer.js); ✕
+// comes back to the map as it was, Google's card still over its pin. 評論 and
+// the card itself are Google Maps: they still go to its app.
+test("in the Home Screen app the card's 網站 opens over the map, and ✕ comes back to it", async ({ page }) => {
+  await fakeServices(page);
+  await routeApi(page, reply(REPLY));
+  const farm = 'https://farm.example/';
+  await page.route('**/api/place-info?*', (route) => {
+    const name = new URL(route.request().url()).searchParams.get('name') ?? '';
+    const place = GOOGLE[name];
+    return route.fulfill({
+      json: { place: place && { ...place, website: { url: farm, label: 'farm.example' } } },
+    });
+  });
+  await page.route('**/api/link-view?*', (route) =>
+    route.fulfill({
+      json: { view: { url: farm, mode: 'frame', site: '穀倉農場', title: '中埔穀倉', description: null, image: null, html: null } },
+    }),
+  );
+  await page.context().route('https://farm.example/**', (route) =>
+    route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><meta charset="utf-8"><h1 id="farm">中埔穀倉</h1>' }),
+  );
+  await page.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }));
+  await open(page);
+  const card = page.locator('#messages .place-map');
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+  await card.locator('.place-map-view').click({ position: { x: 22, y: 22 } });
+  const map = page.locator('.place-map-viewer');
+  await expect(map).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+  const google = map.locator('.place-map-info');
+  await expect(google.locator('.place-map-info-name')).toHaveText('中埔穀倉農創園區');
+
+  const popups: string[] = [];
+  page.context().on('page', (other) => popups.push(other.url()));
+  await google.locator('.place-map-info-action', { hasText: '網站' }).click();
+  const viewer = page.locator('dialog.link-viewer');
+  await expect(viewer).toBeVisible();
+  await expect(page.frameLocator('iframe.link-viewer-frame').locator('#farm')).toBeVisible();
+  await expect(viewer.locator('.link-viewer-title')).toHaveText('中埔穀倉');
+  // Over the map: what is at the middle of the screen is the viewer's.
+  expect(
+    await page.evaluate(() => !!document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest('.link-viewer')),
+  ).toBe(true);
+
+  await viewer.locator('.link-viewer-close').click();
+  await expect(page.locator('dialog.link-viewer')).toHaveCount(0);
+  await expect(map).toBeVisible();
+  await expect(google.locator('.place-map-info-name')).toHaveText('中埔穀倉農創園區');
+  expect(popups).toEqual([]);
+
+  // 評論 is Google Maps: still its app (a new window here), not the viewer.
+  const reviews = page.context().waitForEvent('page');
+  await google.locator('.place-map-info-action', { hasText: '評論' }).click();
+  expect((await reviews).url()).toContain('search.google.com/local/reviews');
+  await expect(page.locator('dialog.link-viewer')).toHaveCount(0);
+});
+
 /** Real touches (Chrome's own input: touch-action, scrolling, pointer events). */
 async function touchscreen(page: Page) {
   const cdp = await page.context().newCDPSession(page);

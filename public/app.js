@@ -43,6 +43,13 @@ import { guardDocumentFileDrops } from './file-drop.js';
 import { createComposerSecrets } from './composer-secrets.js';
 import { bindAndroidBack, isAndroid } from './android-back.js';
 import {
+  closeLinkViewer,
+  isHomeScreenApp,
+  linkViewerOpen,
+  openLinkViewer,
+  opensInViewer,
+} from './link-viewer.js';
+import {
   bindLongPress,
   formatElapsed,
   isTranscriptNearBottom,
@@ -383,9 +390,40 @@ document.addEventListener('click', async (e) => {
   const shown = url.length > 48 ? `${url.slice(0, 47)}…` : url;
   showToast(copied ? `Copied ${shown}` : `Could not copy — ${shown}`, {
     label: 'Open',
-    run: () => window.open(url, '_blank', 'noopener'),
+    run: () => openLink(url),
   });
 });
+
+// ── links open inside the Home Screen app ────────────────────────────────
+//
+// 「每次點開連接都不知道怎麼返回piweb」 (2026-11-30): installed on the Home Screen,
+// piweb has no tabs and no back button, so a link handed to iOS left it with no
+// plain way back. There a link to another site opens in piweb's own viewer
+// (link-viewer.js), whose ✕ comes back. Links that open their site's app
+// (Google Maps, YouTube…) still go to the app; in a browser tab, a new tab.
+
+function openLink(url) {
+  if (isHomeScreenApp(window) && opensInViewer(url, location.origin)) openLinkViewer(url);
+  else window.open(url, '_blank', 'noopener');
+}
+
+// Links elsewhere (Dashboard panes, the map's Google card, Subagents, BTW):
+// the transcript's own are above (copy, then Open). Sign-in links in Settings
+// keep going to the browser, where the sign-in is. Caught on the way down:
+// the map's links stop their click from reaching the document.
+document.addEventListener(
+  'click',
+  (e) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const link = e.target.closest?.('a[href]');
+    if (!link || link.closest('.link-viewer, .settings-dialog, #messages .msg-text, #messages .event-body')) return;
+    if (!isHomeScreenApp(window) || !opensInViewer(link.href, location.origin)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openLinkViewer(link.href);
+  },
+  true,
+);
 
 // ── transcript selection actions ─────────────────────────────────────────
 
@@ -6556,6 +6594,11 @@ $('scrim').addEventListener('click', closeDrawer);
 
 /** Close the topmost layer Back should dismiss first; false when none is open. */
 function closeLayerForBack() {
+  // Over everything, other dialogs included.
+  if (linkViewerOpen()) {
+    closeLinkViewer();
+    return true;
+  }
   const dialog = document.querySelector('dialog[open]');
   if (dialog) {
     if (typeof dialog.requestClose === 'function') dialog.requestClose();

@@ -605,6 +605,52 @@ embedded google map pin 著，如果有多個地址就一起 pin in same map」,
 system prompt drive agent 回覆的時候要滿足某種特別的格式」, 「Pi agent 就好」.)
 `test/e2e/place-map.spec.ts`, `test/place-info.test.ts`, `test/pi-reply-format-extension.test.ts`.
 
+## Links in the Home Screen app
+
+「每次點開連接都不知道怎麼返回piweb」 (2026-11-30). Installed on the Home
+Screen, piweb has no tabs and no back button: a link handed to iOS opened over
+it, and nothing said how to come back. In the Home Screen app (`display-mode:
+standalone` or `navigator.standalone`) a link to another site opens in piweb's
+own viewer (`public/link-viewer.js`), a modal `<dialog>` over everything (the
+full-screen map too), and ✕ comes back to the chat exactly where it was.
+
+- **What opens there.** A transcript link still copies on tap; the toast's Open
+  opens the viewer. Links in Dashboard panes, Subagents, BTW and the map's
+  Google card (網站) open it directly. Same-origin links, Settings' sign-in
+  links, and links that open their site's own app on a phone (Google Maps and
+  Google's reviews, YouTube, Facebook, Instagram, Threads, X, LINE, Spotify,
+  the App Store, Apple Maps) go where they went before. In a browser tab every
+  link opens a new tab as before: there the tab is the way back.
+- **The bar.** One row on `--bg-alt` with a hairline: ‹ (only after following a
+  link inside the page), the page's title over its site (12px `--text-dim`),
+  ↗ (opens the page in the browser) and ✕. Each is a borderless 44px target.
+  The title is focused on open, not a button (see Scope and foundations).
+- **What it shows.** The web tier (`GET /api/link-view`, `src/web/link-view.ts`)
+  fetches the link and says:
+  - *frame*: the site lets other pages show it (no X-Frame-Options or CSP
+    `frame-ancestors` refusing): the site itself, in a sandboxed frame that
+    cannot navigate piweb away. It starts loading hidden at the tap while the
+    answer comes, so the answer costs no time; a 2px accent line runs under the
+    bar until it has loaded.
+  - *page*: it refuses frames, but its page reads without scripts (200+
+    characters of text; not a bot check): that page as the server fetched it,
+    scripts, frames and refreshes taken out, links pointed back at the viewer,
+    lazy pictures given their real address, in a frame that runs no script.
+    A link tapped in it opens in the viewer and ‹ goes back.
+  - *away*: neither (an app's shell, a login wall, a file): the page's picture,
+    title, site and description, 「這個網站不能在 piweb 裡打開，要用瀏覽器看。」
+    and 在瀏覽器開啟 (accent text, 44px).
+  - The server not answering in 10 s: the site as the frame shows it, else
+    「piweb 連不到這個網站，可以用瀏覽器試試。」 and 在瀏覽器開啟.
+- **Closing.** ✕, Escape, or Android's Back. Opening fades and grows from 97%
+  over 200ms; reduced motion opens at once and the loading line stands still.
+- The server only fetches the public internet: every address a name resolves
+  to is checked at every redirect; loopback, private, link-local and
+  Tailscale addresses and ports other than 80/443 are refused (*away*).
+
+Verified by `test/e2e/link-viewer.spec.ts` (Chromium and WebKit) and the
+map card case in `test/e2e/place-map.spec.ts`; `test/link-view.test.ts`.
+
 ## Render-first replies
 
 Live assistant/thinking replies use a reply-only React 19 island backed by
