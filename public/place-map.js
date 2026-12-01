@@ -1475,6 +1475,19 @@ const QUOTE_PATH =
 const MENTIONS_PATH =
   'M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4zM7.5 7a.5.5 0 1 0 0 1 .5.5 0 0 0 0-1z';
 const MORE_PATH = 'M6 9l6 6 6-6';
+/** Lucide icons for Tabelog's part: moon, sun; train-front, calendar-check, credit-card, armchair, award. */
+const DINNER_PATH =
+  'M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401';
+const LUNCH_PATH =
+  'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41';
+const TRAIN_PATH =
+  'M8 3.1V7a4 4 0 0 0 8 0V3.1M9 15l-1-1M15 15l1-1M9 19c-2.8 0-5-2.2-5-5v-4a8 8 0 0 1 16 0v4c0 2.8-2.2 5-5 5zM8 19l-2 3M16 19l2 3';
+const BOOKING_PATH = 'M8 2v4M16 2v4M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM3 10h18M9 16l2 2 4-4';
+const PAYMENT_PATH = 'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM2 10h20';
+const SEATS_PATH =
+  'M19 9V6a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v3M3 16a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5a2 2 0 0 0-4 0v1.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5V11a2 2 0 0 0-4 0zM5 18v2M19 18v2';
+const AWARD_PATH =
+  'M12 2a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM15.477 12.89l1.515 8.526a.5.5 0 0 1-.81.47l-3.58-2.687a1 1 0 0 0-1.197 0l-3.586 2.686a.5.5 0 0 1-.81-.469l1.514-8.526';
 
 // 「點開資訊可不可以多一點」 (2026-11-29): the card shows Google's photos of the
 // place and its line on what it is; 更多 opens the rest under it (its
@@ -1578,6 +1591,42 @@ function placeInfoMore(doc, info) {
     }
     more.append(row);
   }
+  const tabelog = info.tabelog;
+  if (tabelog) {
+    const rows = [];
+    const lines = (path, className, label, texts) => {
+      if (!texts.length) return;
+      const { row, body } = infoRow(doc, path, className, label);
+      for (const text of texts) {
+        const line = doc.createElement('div');
+        line.textContent = text;
+        body.append(line);
+      }
+      rows.push(row);
+    };
+    lines(TRAIN_PATH, 'place-map-info-access', '交通方式', tabelog.access ?? []);
+    lines(BOOKING_PATH, 'place-map-info-booking', '訂位', tabelog.reservation ? [tabelog.reservation] : []);
+    lines(PAYMENT_PATH, 'place-map-info-payment', '付款方式', tabelog.payment ?? []);
+    lines(SEATS_PATH, 'place-map-info-seats', '座位', [[tabelog.seats, tabelog.smoking].filter(Boolean).join(' · ')].filter(Boolean));
+    lines(AWARD_PATH, 'place-map-info-awards', '獎項', tabelog.awards ?? []);
+    if (tabelog.titles?.length) {
+      const { row, body } = infoRow(doc, QUOTE_PATH, 'place-map-info-titles', 'Tabelog 評論標題');
+      for (const title of tabelog.titles) {
+        const line = doc.createElement('p');
+        line.className = 'place-map-info-quote';
+        line.textContent = `「${title}」`;
+        body.append(line);
+      }
+      rows.push(row);
+    }
+    if (rows.length) {
+      // Tabelog's rows under their own name, after Google's.
+      const label = doc.createElement('div');
+      label.className = 'place-map-info-source';
+      label.textContent = 'Tabelog';
+      more.append(label, ...rows);
+    }
+  }
   if (!more.childElementCount) return null;
   // Its own scroll, when it is taller than the room it has, never the map's.
   const scrolls = () => more.scrollHeight > more.clientHeight + 1;
@@ -1589,9 +1638,88 @@ function placeInfoMore(doc, info) {
   return more;
 }
 
+/** An award by its short name: 「百名店 2026」, 「Award 2020 Bronze」. */
+function awardShort(text) {
+  const hundred = text.match(/百名店"?\s*(\d{4})/);
+  if (hundred) return `百名店 ${hundred[1]}`;
+  const award = text.match(/Award (\d{4}) (Gold|Silver|Bronze)/i);
+  return award ? `Award ${award[1]} ${award[2]}` : text;
+}
+
 /**
- * The card: photos, name, rating and kind, what it is, open or not; then
- * call / website / reviews / 更多, which opens the rest (`onToggle(open)`).
+ * Tabelog's part of the card, for a restaurant in Japan Tabelog lists
+ * (「如果是日本餐廳的話，可以多一些tabelog 的情報在資訊卡」, 2026-12-02): its score
+ * and reviews and kind, its awards, the dinner and lunch budgets, the nearest
+ * station and the day it closes. It opens the restaurant on Tabelog.
+ */
+function tabelogBlock(doc, tabelog) {
+  const block = externalLink(doc, 'place-map-info-tabelog', tabelog.url, '');
+  block.removeAttribute('aria-label');
+  const line = (className) => {
+    const element = doc.createElement('span');
+    element.className = `place-map-info-tabelog-line ${className}`;
+    block.append(element);
+    return element;
+  };
+  const head = line('place-map-info-tabelog-head');
+  const brand = doc.createElement('span');
+  brand.className = 'place-map-info-tabelog-brand';
+  brand.textContent = 'Tabelog';
+  head.append(brand);
+  if (tabelog.score != null) {
+    const star = doc.createElement('span');
+    star.className = 'place-map-info-tabelog-star';
+    star.textContent = '★';
+    star.setAttribute('aria-hidden', 'true');
+    const score = doc.createElement('span');
+    score.className = 'place-map-info-rating';
+    score.textContent = tabelog.score.toFixed(2);
+    head.append(star, score);
+  }
+  if (tabelog.reviews != null) {
+    const count = doc.createElement('span');
+    count.className = 'place-map-info-count';
+    count.textContent = `(${tabelog.reviews.toLocaleString('zh-TW')})`;
+    count.setAttribute('aria-label', `${tabelog.reviews} 則評論`);
+    head.append(count);
+  }
+  if (tabelog.genre) {
+    const kind = doc.createElement('span');
+    kind.className = 'place-map-info-kind';
+    kind.textContent = tabelog.genre;
+    head.append(kind);
+  }
+  if (tabelog.awards?.length) {
+    const awards = line('place-map-info-tabelog-awards');
+    const text = doc.createElement('span');
+    text.textContent = tabelog.awards.map(awardShort).join(' · ');
+    awards.append(svgIcon(doc, AWARD_PATH), text);
+  }
+  const budgets = [
+    [DINNER_PATH, '晚餐預算', tabelog.dinner],
+    [LUNCH_PATH, '午餐預算', tabelog.lunch],
+  ].filter(([, , value]) => value);
+  if (budgets.length) {
+    const budget = line('place-map-info-tabelog-budget');
+    for (const [path, label, value] of budgets) {
+      const item = doc.createElement('span');
+      item.className = 'place-map-info-budget';
+      const text = doc.createElement('span');
+      text.textContent = value;
+      text.setAttribute('aria-label', `${label} ${value}`);
+      item.append(svgIcon(doc, path), text);
+      budget.append(item);
+    }
+  }
+  const where = [tabelog.station, tabelog.holiday && `公休日 ${tabelog.holiday}`].filter(Boolean);
+  if (where.length) line('place-map-info-tabelog-where').textContent = where.join(' · ');
+  return block;
+}
+
+/**
+ * The card: photos, name, rating and kind, what it is, open or not; Tabelog's
+ * part for a restaurant in Japan; then call / website / reviews / 更多, which
+ * opens the rest (`onToggle(open)`).
  */
 export function placeInfoCard(doc, info, { onToggle = () => {} } = {}) {
   const card = doc.createElement('div');
@@ -1680,6 +1808,7 @@ export function placeInfoCard(doc, info, { onToggle = () => {} } = {}) {
     main.append(status);
   }
   card.append(main);
+  if (info.tabelog?.url) card.append(tabelogBlock(doc, info.tabelog));
   const more = placeInfoMore(doc, info);
   if (more) {
     more.id = `place-map-info-more-${++infoSerial}`;
@@ -1789,14 +1918,30 @@ export async function openPlaceMapViewer(card) {
     info?.remove();
     info = null;
   };
+  /**
+   * Where `element` lies in the overlay, in the map's own pixels: the overlay
+   * scales in from 0.97 as it opens, and a card measured then (a tall one, with
+   * Tabelog's part) was panned 8px short, its top left under ✕.
+   */
+  const placeIn = (element) => {
+    const frame = overlay.getBoundingClientRect();
+    const scale = frame.width / overlay.offsetWidth || 1;
+    const box = element.getBoundingClientRect();
+    return {
+      left: (box.left - frame.left) / scale,
+      right: (box.right - frame.left) / scale,
+      top: (box.top - frame.top) / scale,
+      bottom: (box.bottom - frame.top) / scale,
+    };
+  };
   // Pan the card into view when it lands out of sight, unless a finger has moved the map since.
   const keepInSight = (element) => {
     const check = () => {
       if (movedByHand || viewer !== record || !element.isConnected) return;
-      const box = element.getBoundingClientRect();
-      const frame = overlay.getBoundingClientRect();
-      const top = close.getBoundingClientRect().bottom + 8;
-      const dx = box.left < frame.left + 8 ? box.left - frame.left - 8 : box.right > frame.right - 8 ? box.right - frame.right + 8 : 0;
+      const box = placeIn(element);
+      const width = overlay.offsetWidth;
+      const top = placeIn(close).bottom + 8;
+      const dx = box.left < 8 ? box.left - 8 : box.right > width - 8 ? box.right - width + 8 : 0;
       const dy = box.top < top ? box.top - top : 0;
       if (dx || dy) map.panBy([dx, dy], { duration: reducedMotion() ? 0 : 300 });
     };
@@ -1809,12 +1954,11 @@ export async function openPlaceMapViewer(card) {
    * never under the cards.
    */
   const lowerFor = (anchor) => {
-    const frame = overlay.getBoundingClientRect();
-    const top = close.getBoundingClientRect().bottom + 8 - frame.top;
-    const bottom = cards.getBoundingClientRect().top - 8 - frame.top;
+    const top = placeIn(close).bottom + 8;
+    const bottom = placeIn(cards).top - 8;
     const tall = INFO_LIFT + (anchor?.firstElementChild?.offsetHeight ?? 0);
     const tip = Math.min(bottom, Math.max(top + tall, (top + bottom + tall) / 2));
-    return Math.round(tip - frame.height / 2);
+    return Math.round(tip - overlay.offsetHeight / 2);
   };
   /** The map takes the place (and its card) there: one move, or the rest of the one under way. */
   const bringInSight = (place, anchor, duration) => {

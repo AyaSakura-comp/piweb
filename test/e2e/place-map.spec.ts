@@ -779,6 +779,195 @@ test("Google's card: its photos and what it is; 更多 opens the rest, scrolling
   expect(errors).toEqual([]);
 });
 
+// 「如果是日本餐廳的話，可以多一些tabelog 的情報在資訊卡」 (2026-12-02): a
+// restaurant in Japan that Tabelog lists has Tabelog's part under Google's
+// card, and Tabelog's rows in 更多. Two made-up restaurants in Namba.
+const TABELOG_PLACES = [
+  { name: '炭火焼 試作屋 難波店', address: '大阪府大阪市中央区千日前2-5-2' },
+  { name: 'らーめん 架空堂', address: '大阪府大阪市中央区難波千日前14-18' },
+];
+const JAPAN_GOOGLE = {
+  '炭火焼 試作屋 難波店': {
+    ...GOOGLE['府城市集'],
+    name: '炭火燒 試作屋 難波店',
+    address: '日本〒542-0074 Osaka, Chuo Ward, Sennichimae, 2 Chome−5−2',
+    point: [34.6667, 135.5051],
+    rating: 4.3,
+    reviews: 812,
+    category: '燒肉餐廳',
+    phone: '+81 6-0000-0000',
+    status: { text: '營業中 · 打烊時間：22:00', spans: [{ start: 0, end: 3, light: '#2b7f3f', dark: '#6dd58c' }] },
+    photos: [1, 2, 3].map((n) => `https://lh3.googleusercontent.com/grass-cs/grill-${n}`),
+    quotes: [],
+    tabelog: {
+      url: 'https://tabelog.com/tw/osaka/A2701/A270202/27999999/',
+      name: '炭火燒 試作屋 難波店',
+      alias: '炭火焼 試作屋 難波店',
+      score: 3.6,
+      reviews: 1234,
+      genre: '燒肉、牛舌',
+      dinner: '¥4,000–4,999',
+      lunch: '¥1,000–1,999',
+      station: '近鐵日本橋車站 94m',
+      holiday: '星期日',
+      awards: ['Tabelog 燒肉 WEST "百名店" 2026入選店', 'The Tabelog Award 2025 Bronze 獲獎店'],
+      access: ['從難波站步行6分鐘', '難波Walk 29號出口前'],
+      reservation: '可以預訂',
+      payment: ['可信用卡付款（VISA，Master，JCB）', '不接受電子貨幣', '接受二維碼支付（PayPay）'],
+      seats: '30席',
+      smoking: '禁止吸煙',
+      titles: ['厚切牛舌值得排隊', '午餐套餐很划算'],
+    },
+  },
+  'らーめん 架空堂': {
+    ...GOOGLE['府城市集'],
+    name: 'らーめん 架空堂',
+    address: '日本〒542-0075 Osaka, Chuo Ward, Nanbasennichimae, 14−18',
+    point: [34.6644, 135.5039],
+    category: '拉麵店',
+    photos: [],
+    // New on Tabelog: no score yet, no budgets.
+    tabelog: {
+      url: 'https://tabelog.com/tw/osaka/A2701/A270202/27999998/',
+      name: '拉麵 架空堂',
+      alias: 'らーめん 架空堂',
+      score: null,
+      reviews: 3,
+      genre: '拉麵',
+      dinner: null,
+      lunch: null,
+      station: '難波車站 145m',
+      holiday: null,
+      awards: [],
+      access: [],
+      reservation: '不可預訂',
+      payment: [],
+      seats: null,
+      smoking: null,
+      titles: [],
+    },
+  },
+} as Record<string, Record<string, unknown>>;
+
+test("a restaurant in Japan: Tabelog's part under Google's card, and Tabelog's rows in 更多", async ({ page }, info) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await fakeServices(page);
+  PHOTON_AREAS['大阪府'] = { at: [34.6198813, 135.490357], type: 'state' };
+  PHOTON_AREAS['大阪市 大阪府'] = { at: [34.6937569, 135.5014539], type: 'city' };
+  KNOWN['大阪府大阪市中央区千日前2丁目'] = [34.6667, 135.5051];
+  KNOWN['大阪府大阪市中央区難波千日前'] = [34.6644, 135.5039];
+  await routeApi(page, reply(`難波：\n\n${block(TABELOG_PLACES)}`));
+  await page.route('**/api/place-info?*', (route) => {
+    const name = new URL(route.request().url()).searchParams.get('name')!;
+    return route.fulfill({ json: { place: JAPAN_GOOGLE[name] ?? null } });
+  });
+  await page.context().route('https://tabelog.com/**', (route) =>
+    route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<title>Tabelog</title>' }),
+  );
+  await fakeGooglePhotos(page);
+  await open(page);
+  const card = page.locator('#messages .place-map');
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 20_000 });
+  await card.locator('.place-map-view').click({ position: { x: 22, y: 22 } });
+  const viewer = page.locator('.place-map-viewer');
+  await expect(viewer).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+  const google = viewer.locator('.place-map-info');
+  await expect(google.locator('.place-map-info-name')).toHaveText('炭火燒 試作屋 難波店');
+
+  // Under Google's part: Tabelog's score and reviews and kind, its awards, the
+  // dinner and lunch budgets, the station and the day it closes, a line each.
+  const tabelog = google.locator('.place-map-info-tabelog');
+  await expect(tabelog.locator('.place-map-info-tabelog-line')).toHaveText([
+    'Tabelog★3.60(1,234)燒肉、牛舌',
+    '百名店 2026 · Award 2025 Bronze',
+    '¥4,000–4,999¥1,000–1,999',
+    '近鐵日本橋車站 94m · 公休日 星期日',
+  ]);
+  await expect(tabelog).toHaveAttribute('href', 'https://tabelog.com/tw/osaka/A2701/A270202/27999999/');
+  await expect(tabelog).toHaveAttribute('target', '_blank');
+  const budgets = tabelog.locator('.place-map-info-budget [aria-label]');
+  await expect(budgets.first()).toHaveAttribute('aria-label', '晚餐預算 ¥4,000–4,999');
+  await expect(budgets.nth(1)).toHaveAttribute('aria-label', '午餐預算 ¥1,000–1,999');
+  const lines = await tabelog.evaluate((block) => {
+    const card = block.closest('.place-map-info')!.getBoundingClientRect();
+    return {
+      card: card.width,
+      block: block.getBoundingClientRect().height,
+      lines: [...block.querySelectorAll('.place-map-info-tabelog-line')].map((line) => {
+        const r = line.getBoundingClientRect();
+        return { height: r.height, right: r.right - card.left, wide: line.scrollWidth > line.clientWidth };
+      }),
+    };
+  });
+  // One line each, inside the card; the whole part a 44px target at least.
+  for (const line of lines.lines) {
+    expect(line.height).toBeLessThan(19);
+    expect(line.right).toBeLessThanOrEqual(lines.card);
+  }
+  expect(lines.block).toBeGreaterThanOrEqual(44);
+  await page.waitForTimeout(600);
+  const at = await cardOverPin(page);
+  expect(at.card!.top).toBeGreaterThanOrEqual(at.close!.bottom + 7);
+  expect(at.pin!.bottom).toBeLessThan(at.cards!.top);
+  await page.screenshot({ path: info.outputPath('tabelog-dark.png') });
+
+  // 更多: after Google's address, Tabelog's rows under its name.
+  await google.locator('.place-map-info-toggle').click();
+  const more = google.locator('.place-map-info-more');
+  await expect(more).toBeVisible();
+  await expect(more.locator('.place-map-info-source')).toHaveText('Tabelog');
+  await expect(more.locator('.place-map-info-access')).toHaveText('從難波站步行6分鐘難波Walk 29號出口前');
+  await expect(more.locator('.place-map-info-booking')).toHaveText('可以預訂');
+  await expect(more.locator('.place-map-info-payment .place-map-info-row-body > div')).toHaveText([
+    '可信用卡付款（VISA，Master，JCB）',
+    '不接受電子貨幣',
+    '接受二維碼支付（PayPay）',
+  ]);
+  await expect(more.locator('.place-map-info-seats')).toHaveText('30席 · 禁止吸煙');
+  await expect(more.locator('.place-map-info-awards .place-map-info-row-body > div')).toHaveText([
+    'Tabelog 燒肉 WEST "百名店" 2026入選店',
+    'The Tabelog Award 2025 Bronze 獲獎店',
+  ]);
+  await expect(more.locator('.place-map-info-titles .place-map-info-quote')).toHaveText(['「厚切牛舌值得排隊」', '「午餐套餐很划算」']);
+  const order = await more.evaluate((el) => [...el.children].map((child) => child.className.replace('place-map-info-row ', '')));
+  expect(order.indexOf('place-map-info-source')).toBeGreaterThan(order.indexOf('place-map-info-address'));
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: info.outputPath('tabelog-more-dark.png') });
+
+  // A restaurant new on Tabelog: no score or budgets, only what it has.
+  await viewer.locator('.place-map-cards').evaluate((strip) => {
+    const items = strip.querySelectorAll<HTMLElement>('.place-map-card');
+    strip.scrollTo({ left: items[1].offsetLeft - items[0].offsetLeft, behavior: 'instant' });
+  });
+  await expect(google.locator('.place-map-info-name')).toHaveText('らーめん 架空堂');
+  await expect(tabelog.locator('.place-map-info-tabelog-line')).toHaveText(['Tabelog(3)拉麵', '難波車站 145m']);
+  await expect(more.locator('.place-map-info-row:not(.place-map-info-address)')).toHaveText(['不可預訂']);
+  await google.locator('.place-map-info-toggle').click();
+
+  // In light mode, both.
+  await viewer.locator('.place-map-cards').evaluate((strip) => strip.scrollTo({ left: 0, behavior: 'instant' }));
+  await page.evaluate(() => (document.documentElement.dataset.theme = 'light'));
+  await expect(google.locator('.place-map-info-name')).toHaveText('炭火燒 試作屋 難波店');
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: info.outputPath('tabelog-light.png') });
+  await google.locator('.place-map-info-toggle').click();
+  await page.waitForTimeout(700);
+  await page.screenshot({ path: info.outputPath('tabelog-more-light.png') });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth)).toBe(true);
+
+  // Tabelog's part opens the restaurant on Tabelog.
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), google.locator('.place-map-info-tabelog').click()]);
+  await tab.waitForLoadState();
+  expect(tab.url()).toBe('https://tabelog.com/tw/osaka/A2701/A270202/27999999/');
+  await tab.close();
+  expect(errors).toEqual([]);
+  delete PHOTON_AREAS['大阪府'];
+  delete PHOTON_AREAS['大阪市 大阪府'];
+  delete KNOWN['大阪府大阪市中央区千日前2丁目'];
+  delete KNOWN['大阪府大阪市中央区難波千日前'];
+});
+
 test('a card already asked comes with the map in one move, place and card in sight together', async ({ page }, info) => {
   // 「這顯示有點lag」 (2026-11-29, iPhone sideways): the map went to a place and
   // stopped, Google's card came half a second later, its photos after it, and

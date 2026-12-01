@@ -50,6 +50,45 @@ export interface PlaceInfo {
   quotes: string[];
   /** What its reviews mention most, and in how many. */
   mentions: Array<{ text: string; count: number | null }>;
+  /** What Tabelog says of it: a place to eat in Japan that Tabelog lists, else null. */
+  tabelog: TabelogInfo | null;
+}
+
+/**
+ * A restaurant's page on Tabelog in Traditional Chinese (tabelog.com/tw/), as
+ * far as the card shows it. Budgets are Tabelog's ranges in yen.
+ */
+export interface TabelogInfo {
+  url: string;
+  /** Tabelog's Chinese name, and its own Japanese one: 「(新宿焼肉 牛たんの檸檬 大阪本店)」. */
+  name: string;
+  alias: string | null;
+  /** 3.60: Tabelog's score, out of 5 (few places pass 4). */
+  score: number | null;
+  reviews: number | null;
+  /** 「居酒屋 (酒館)，壽司，爐端燒」 */
+  genre: string | null;
+  /** 「¥4,000–4,999」, 「¥999 以下」 */
+  dinner: string | null;
+  lunch: string | null;
+  /** The nearest station and how far: 「近鐵日本橋車站 94m」. */
+  station: string | null;
+  /** 公休日: 「星期日」 */
+  holiday: string | null;
+  /** Its awards, the latest of each: 'Tabelog 拉麵 TOKYO "百名店" 2026入選店'. */
+  awards: string[];
+  /** How to get there, a line each. */
+  access: string[];
+  /** 「可以預訂」 */
+  reservation: string | null;
+  /** 「可信用卡付款（VISA，Master，JCB）」, 「不接受電子貨幣」, … */
+  payment: string[];
+  /** 「30席」 */
+  seats: string | null;
+  /** 「禁止吸煙」 */
+  smoking: string | null;
+  /** The titles of reviews on its page; no names. */
+  titles: string[];
 }
 
 /** What only the place data has: everything after the embed's card. */
@@ -92,6 +131,18 @@ const MAX_KEPT = 300;
 const MAX_AT_ONCE = 3;
 /** A place found by its name alone counts only this near the map's pin. */
 const NAME_ONLY_KM = 5;
+/** What Tabelog says changes slowly: kept a day, and so is a place it does not have. */
+const TABELOG_KEEP_MS = 24 * 60 * 60 * 1000;
+/** Tabelog refused this many requests in a row (403, 429): not asked again for this long. */
+const TABELOG_REFUSALS = 3;
+const TABELOG_REST_MS = 5 * 60 * 1000;
+/** A request Tabelog refused is asked once more after this. */
+const TABELOG_RETRY_MS = 800;
+const TABELOG_AT_ONCE = 2;
+/** How long a card waits for Tabelog once Google has answered; it comes without it after that. */
+const TABELOG_WAIT_MS = 2500;
+/** A card that came before Tabelog's part did is kept only this long, so the next ask has it. */
+const KEEP_PARTIAL_MS = 30 * 1000;
 
 /** The array literal passed to `initEmbed(...)`, or null. */
 export function embedData(html: string): unknown {
@@ -279,6 +330,7 @@ function embedPlace(html: string): { info: PlaceInfo; id: string } | null {
       `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}` +
       (placeId ? `&query_place_id=${encodeURIComponent(placeId)}` : ''),
     ...NO_MORE,
+    tabelog: null,
   };
   return { info, id: head[0] as string };
 }
@@ -358,6 +410,331 @@ export function parsePreviewPlace(text: string, id: string): PlaceMore | null {
   };
 }
 
+// ── Tabelog ──────────────────────────────────────────────────────────────
+//
+// 「如果是日本餐廳的話，可以多一些tabelog 的情報在資訊卡」 (2026-12-02): for a place
+// in Japan, what Tabelog says of it beside Google's card. Read from Tabelog's
+// Traditional Chinese pages (tabelog.com/tw/; robots.txt lets anyone read them):
+// its Japanese pages answer a script with Cloudflare's challenge. A search by
+// the place's name, in its prefecture, gives restaurants; a restaurant's own
+// page gives its score, budgets, station, payment and seats, and the point and
+// phone number that tell whether it is the place on the map. Like Google's
+// pages, these are Tabelog's and undocumented: a field that does not fit is
+// left out, never guessed.
+
+const TABELOG_URL = 'https://tabelog.com/tw/';
+const TABELOG_PAGE = /^https:\/\/tabelog\.com\/tw\/[a-z]+\/A\d+\/A\d+\/\d+\/$/;
+/** Restaurants of a search whose pages are read, the likeliest by name first. */
+const TABELOG_PAGES = 2;
+const MAX_TITLES = 3;
+const MAX_AWARDS = 2;
+
+/** Tabelog's prefectures: their names (Japanese, Chinese, English) and the path Tabelog gives each. */
+const PREFECTURES: Array<[string, string[]]> = [
+  ['hokkaido', ['北海道']],
+  ['aomori', ['青森']],
+  ['iwate', ['岩手']],
+  ['miyagi', ['宮城']],
+  ['akita', ['秋田']],
+  ['yamagata', ['山形']],
+  ['fukushima', ['福島']],
+  ['ibaraki', ['茨城']],
+  ['tochigi', ['栃木', '櫪木']],
+  ['gunma', ['群馬']],
+  ['saitama', ['埼玉']],
+  ['chiba', ['千葉']],
+  ['tokyo', ['東京']],
+  ['kanagawa', ['神奈川']],
+  ['niigata', ['新潟']],
+  ['toyama', ['富山']],
+  ['ishikawa', ['石川']],
+  ['fukui', ['福井']],
+  ['yamanashi', ['山梨']],
+  ['nagano', ['長野']],
+  ['gifu', ['岐阜']],
+  ['shizuoka', ['静岡', '靜岡']],
+  ['aichi', ['愛知']],
+  ['mie', ['三重']],
+  ['shiga', ['滋賀']],
+  ['kyoto', ['京都']],
+  ['osaka', ['大阪']],
+  ['hyogo', ['兵庫']],
+  ['nara', ['奈良']],
+  ['wakayama', ['和歌山']],
+  ['tottori', ['鳥取']],
+  ['shimane', ['島根']],
+  ['okayama', ['岡山']],
+  ['hiroshima', ['広島', '廣島']],
+  ['yamaguchi', ['山口']],
+  ['tokushima', ['徳島', '德島']],
+  ['kagawa', ['香川']],
+  ['ehime', ['愛媛']],
+  ['kochi', ['高知']],
+  ['fukuoka', ['福岡']],
+  ['saga', ['佐賀']],
+  ['nagasaki', ['長崎']],
+  ['kumamoto', ['熊本']],
+  ['oita', ['大分']],
+  ['miyazaki', ['宮崎']],
+  ['kagoshima', ['鹿児島', '鹿兒島']],
+  ['okinawa', ['沖縄', '沖繩']],
+];
+
+/**
+ * The prefecture an address names, as Tabelog's path (`osaka`): 「大阪府大阪市…」,
+ * Google's 「日本〒542-0074 Osaka, Chuo Ward, …」; null when it names none.
+ */
+export function prefectureOf(address: string): string | null {
+  let best: { at: number; slug: string } | null = null;
+  for (const [slug, names] of PREFECTURES) {
+    for (const name of names) {
+      // 大阪府 or 大阪市 (an address may start at its city); 東京都; 北海道 alone.
+      const suffix = name === '北海道' ? '' : slug === 'tokyo' ? '都' : '[都府県縣市]';
+      const at = address.search(new RegExp(`${name}${suffix}`));
+      if (at >= 0 && (!best || at < best.at)) best = { at, slug };
+    }
+    const english = address.search(new RegExp(`\\b${slug}\\b`, 'i'));
+    if (english >= 0 && (!best || english < best.at)) best = { at: english, slug };
+  }
+  return best?.slug ?? null;
+}
+
+/** A place Google puts in Japan: its address says so, or its phone is Japanese. */
+const inJapan = (info: PlaceInfo) =>
+  /日本|Japan/.test(info.address) || /^\+81[\s-]/.test(info.phone ?? '');
+
+/** Google's kinds of place Tabelog does not list: no need to ask it. */
+const NOT_EATERY =
+  /寺|神社|神宮|廟|教會|教堂|車站|機場|公園|博物館|美術館|飯店|旅館|酒店|民宿|住宿|城堡|百貨|購物中心|商場|超市|便利商店|藥|醫院|診所|學校|大學|銀行|郵局|動物園|水族館|遊樂園|劇場|劇院|體育|停車場|觀景|景點|地標/;
+
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+
+/** An HTML fragment's text, a line per line it shows, spaces collapsed. */
+function textLines(fragment: string): string[] {
+  return fragment
+    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>|<\/(p|li|div|dd|dt|h\d)>/gi, '\n')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, code: string) => {
+      if (code[0] !== '#') return ENTITIES[code.toLowerCase()] ?? whole;
+      const n = code[1].toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : Number(code.slice(1));
+      return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : whole;
+    })
+    .split('\n')
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+}
+
+const textOf = (fragment: string | undefined) =>
+  fragment == null ? null : textLines(fragment).join(' ') || null;
+
+/** 「JPY 4,000 - JPY 4,999」 → 「¥4,000–4,999」; 「～JPY 999」 → 「¥999 以下」; 「-」 → null. */
+export function yenRange(text: string): string | null {
+  const match = text
+    .replace(/\s+/g, ' ')
+    .trim()
+    .match(/^(?:JPY ?([\d,]+))? ?[-～~] ?(?:JPY ?([\d,]+))?$/);
+  if (!match || (!match[1] && !match[2])) return null;
+  if (match[1] && match[2]) return `¥${match[1]}–${match[2]}`;
+  return match[1] ? `¥${match[1]} 以上` : `¥${match[2]} 以下`;
+}
+
+/** A phone number as digits, Japan's +81 written as its leading 0. */
+function phoneDigits(phone: string | null | undefined): string | null {
+  if (!phone) return null;
+  const digits = phone.replace(/\D/g, '');
+  const local = /^\s*\+81/.test(phone) ? `0${digits.slice(2)}` : digits;
+  return local.length >= 9 ? local : null;
+}
+
+export interface TabelogCandidate {
+  url: string;
+  name: string;
+}
+
+/** The restaurants a Tabelog search found, in its order. */
+export function parseTabelogSearch(html: string): TabelogCandidate[] {
+  const found: TabelogCandidate[] = [];
+  const parts = html.split('data-detail-url="').slice(1);
+  for (const part of parts) {
+    const url = part.slice(0, part.indexOf('"'));
+    const name = textOf(part.match(/class="list-rst__rst-name-target[^"]*"[^>]*>([\s\S]*?)<\/a>/)?.[1]);
+    if (!TABELOG_PAGE.test(url) || !name || found.some((c) => c.url === url)) continue;
+    found.push({ url, name });
+  }
+  return found;
+}
+
+/** The page's schema.org restaurant: its name, point, phone, rating. */
+function restaurantData(html: string): Record<string, unknown> | null {
+  for (const match of html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) {
+    try {
+      const data = JSON.parse(match[1]);
+      if (data && typeof data === 'object' && data['@type'] === 'Restaurant') return data;
+    } catch {
+      // another block, or not JSON
+    }
+  }
+  return null;
+}
+
+/** The rows of the page's 餐廳資訊 table: label → its lines. */
+function infoTable(html: string): Map<string, string[]> {
+  const rows = new Map<string, string[]>();
+  for (const match of html.matchAll(/<tr[^>]*>\s*<th[^>]*>([\s\S]*?)<\/th>\s*<td[^>]*>([\s\S]*?)<\/td>/g)) {
+    const label = textOf(match[1]);
+    if (label && !rows.has(label)) rows.set(label, textLines(match[2]));
+  }
+  return rows;
+}
+
+/** Each kind of award once, its latest year, latest first. */
+function awardsOf(html: string): string[] {
+  const latest = new Map<string, { text: string; year: number }>();
+  for (const match of html.matchAll(/class="c-badge-(?:hyakumeiten|award)\b[^"]*"[^>]*>\s*<i>([\s\S]*?)<\/i>/g)) {
+    const text = textOf(match[1]);
+    // Tabelog's own words for them in Chinese; the Japanese labels beside them say the same.
+    if (!text || !/^(The )?Tabelog\b/.test(text)) continue;
+    const year = Number(text.match(/\b(20\d\d)\b/)?.[1] ?? 0);
+    const kind = text.replace(/\b20\d\d\b/, '');
+    const kept = latest.get(kind);
+    if (!kept || year > kept.year) latest.set(kind, { text, year });
+  }
+  return [...latest.values()]
+    .sort((a, b) => b.year - a.year)
+    .slice(0, MAX_AWARDS)
+    .map((award) => award.text);
+}
+
+export interface TabelogPage {
+  info: TabelogInfo;
+  point: [number, number] | null;
+  phone: string | null;
+}
+
+/** A Tabelog restaurant page (tabelog.com/tw/…), or null when it is not one. */
+export function parseTabelogPage(html: string): TabelogPage | null {
+  const data = restaurantData(html);
+  if (!data) return null;
+  const url = str(data['@id']);
+  const name = str(data.name);
+  if (!url || !TABELOG_PAGE.test(url) || !name) return null;
+  const geo = data.geo as Record<string, unknown> | undefined;
+  const point = geo && isPoint([geo.latitude, geo.longitude]) ? ([geo.latitude, geo.longitude] as [number, number]) : null;
+  const rating = data.aggregateRating as Record<string, unknown> | undefined;
+  const score = Number(rating?.ratingValue);
+  const reviews = Number(String(rating?.ratingCount ?? '').replace(/,/g, ''));
+  const rows = infoTable(html);
+  const row = (label: string) => rows.get(label) ?? [];
+
+  const budget = (meal: 'Dinner' | 'Lunch') =>
+    yenRange(
+      textOf(
+        html.match(
+          new RegExp(`aria-label="${meal}"[^>]*></i>\\s*<span class="c-rating-v3__val">([\\s\\S]*?)</span>`),
+        )?.[1],
+      ) ?? '',
+    );
+  const stationName = textOf(
+    html.match(
+      /rdheader-subinfo__item--station[\s\S]*?class="linktree__parent-target-text">([\s\S]*?)<\/span>/,
+    )?.[1],
+  );
+  // 交通方式's last line: 「距离近鐵日本橋 94 米」.
+  const metres = row('交通方式')
+    .map((line) => line.match(/^距[离離].*?([\d,]+)\s*米$/)?.[1])
+    .find(Boolean);
+  const holiday = textOf(html.match(/id="short-comment">([\s\S]*?)<\/dd>/)?.[1]);
+  const titles = [...html.matchAll(/<h4 class="rstdtl-rvw__title">([\s\S]*?)<\/h4>/g)]
+    .map((match) => textOf(match[1]))
+    .filter((title): title is string => Boolean(title))
+    .slice(0, MAX_TITLES);
+  const first = (label: string) => row(label)[0] ?? null;
+  const payment: string[] = [];
+  for (const line of row('付款方式')) {
+    // 「（VISA，Master，JCB）」 belongs to the line above it.
+    if (/^（.*）$/.test(line) && payment.length) payment[payment.length - 1] += line;
+    else payment.push(line);
+  }
+
+  return {
+    info: {
+      url,
+      name,
+      alias: textOf(html.match(/<span class="alias">([\s\S]*?)<\/span>/)?.[1])?.replace(/^\((.*)\)$/, '$1') ?? null,
+      score: Number.isFinite(score) && score > 0 && score <= 5 ? score : null,
+      reviews: Number.isInteger(reviews) && reviews >= 0 ? reviews : null,
+      genre: (str(data.servesCuisine) ?? first('菜系'))?.replace(/\s*[,，]\s*/g, '、') ?? null,
+      dinner: budget('Dinner'),
+      lunch: budget('Lunch'),
+      station: stationName ? (metres ? `${stationName} ${metres}m` : stationName) : null,
+      holiday: holiday && holiday.length <= 40 ? holiday : null,
+      awards: awardsOf(html),
+      access: row('交通方式').filter((line) => !/^距[离離]/.test(line)),
+      reservation: first('預訂可/不可'),
+      payment,
+      seats: first('座位數'),
+      smoking: first('禁煙・吸煙'),
+      titles,
+    },
+    point,
+    phone: str(data.telephone),
+  };
+}
+
+/**
+ * Japanese shapes of characters Tabelog's Chinese names write the old way
+ * (寿し → 壽司), so a name compares with its Chinese one.
+ */
+const VARIANTS = Object.fromEntries(
+  ('寿壽炉爐焼燒鶏雞麺麵楽樂亀龜竜龍蔵藏国國広廣沢澤浜濱黒黑酔醉処處総總専專円圓売賣来來帰歸鉄鐵' +
+    '辺邊栄榮桜櫻区區県縣恵惠斎齋気氣歩步宝寶豊豐万萬満滿薬藥様樣両兩緑綠礼禮霊靈恋戀楼樓湾灣' +
+    '戸戶渋澀駅驛剣劍将將弐貳壱壹参參舗鋪庁廳灯燈横橫縄繩継繼続續読讀学學声聲図圖団團応應芸藝' +
+    '険險権權歓歡観觀関關闘鬪滝瀧徳德隠隱亜亞仏佛伝傳価價倹儉児兒剤劑労勞単單厳嚴')
+    .match(/../gu)!
+    .map((pair) => [...pair] as [string, string]),
+);
+
+/** A name's characters to compare by: its branch (「大阪本店」) left off, old shapes, no spaces or marks. */
+function nameChars(name: string): Set<string> {
+  const words = name.normalize('NFKC').toLowerCase().trim().split(/\s+/);
+  if (words.length > 1 && /店$/.test(words[words.length - 1])) words.pop();
+  const chars = [...words.join('')]
+    .filter((c) => /[\p{L}\p{N}]/u.test(c))
+    .map((c) => VARIANTS[c] ?? c);
+  return new Set(chars);
+}
+
+/** How alike two names are, 0–1: the characters they share, of the longer one's. */
+export function nameLikeness(a: string, b: string): number {
+  const x = nameChars(a);
+  const y = nameChars(b);
+  if (!x.size || !y.size) return 0;
+  let shared = 0;
+  for (const c of x) if (y.has(c)) shared++;
+  return shared / Math.max(x.size, y.size);
+}
+
+const bestLikeness = (ours: string[], theirs: Array<string | null>) =>
+  Math.max(0, ...ours.flatMap((a) => theirs.map((b) => (a && b ? nameLikeness(a, b) : 0))));
+
+/**
+ * Whether Tabelog's restaurant is the place on the map: the same phone number
+ * (within a kilometre, as a chain may share one), or nearly the same name
+ * within 200 m (Tabelog's point is its own), or the same name within a kilometre.
+ */
+export function sameRestaurant(
+  page: TabelogPage,
+  place: { names: string[]; phone: string | null; point: [number, number] | null },
+): boolean {
+  const away = place.point && page.point ? km(place.point, page.point) : null;
+  const phone = phoneDigits(place.phone);
+  if (phone && phone === phoneDigits(page.phone)) return away == null || away <= 1;
+  if (away == null) return false;
+  const likeness = bestLikeness(place.names, [page.info.alias, page.info.name]);
+  return (away <= 0.2 && likeness >= 0.7) || (away <= 1 && likeness >= 0.95);
+}
+
 /** A card says something only with a rating, a kind, hours or a phone: a street has none. */
 const saysSomething = (info: PlaceInfo) =>
   Boolean(info.rating ?? info.category ?? info.status ?? info.phone);
@@ -379,18 +756,12 @@ export interface PlaceInfoQuery {
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
-/**
- * Looks places up in Google's embed, keeping each answer a while; several
- * asking for the same place share one request, and at most a few go out at once.
- */
-export function createPlaceInfoLookup(fetchImpl: Fetch = fetch, now: () => number = Date.now) {
-  const kept = new Map<string, { at: number; info: PlaceInfo | null }>();
-  const asking = new Map<string, Promise<PlaceInfo | null>>();
+/** Runs at most `most` of what it is given at once, the rest in turn. */
+function limiter(most: number) {
   let running = 0;
   const waiting: Array<() => void> = [];
-
-  async function slot<T>(run: () => Promise<T>): Promise<T> {
-    if (running >= MAX_AT_ONCE) await new Promise<void>((go) => waiting.push(go));
+  return async function slot<T>(run: () => Promise<T>): Promise<T> {
+    if (running >= most) await new Promise<void>((go) => waiting.push(go));
     running++;
     try {
       return await run();
@@ -398,16 +769,164 @@ export function createPlaceInfoLookup(fetchImpl: Fetch = fetch, now: () => numbe
       running--;
       waiting.shift()?.();
     }
-  }
+  };
+}
 
+/** What `promise` gives within `ms`, else undefined (and undefined when it fails). */
+function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise((done) => {
+    const timer = setTimeout(() => done(undefined), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        done(value);
+      },
+      () => {
+        clearTimeout(timer);
+        done(undefined);
+      },
+    );
+  });
+}
+
+const unique = (values: string[]) => [...new Set(values.map((v) => v.trim()).filter(Boolean))];
+
+/**
+ * Looks places up in Google's embed, keeping each answer a while; several
+ * asking for the same place share one request, and at most a few go out at
+ * once. A place in Japan is also looked up on Tabelog, which has its own queue.
+ */
+export function createPlaceInfoLookup(
+  fetchImpl: Fetch = fetch,
+  now: () => number = Date.now,
+  {
+    tabelogWaitMs = TABELOG_WAIT_MS,
+    tabelogRetryMs = TABELOG_RETRY_MS,
+  }: { tabelogWaitMs?: number; tabelogRetryMs?: number } = {},
+) {
+  const kept = new Map<string, { at: number; info: PlaceInfo | null; partial: boolean }>();
+  const asking = new Map<string, Promise<PlaceInfo | null>>();
+  const slot = limiter(MAX_AT_ONCE);
+  const tabelogSlot = limiter(TABELOG_AT_ONCE);
+  /** Tabelog's part by Google's id for the place: its restaurant, or null for none. */
+  const tabelogKept = new Map<string, { at: number; info: TabelogInfo | null }>();
+  const tabelogAsking = new Map<string, Promise<TabelogInfo | null | undefined>>();
+  const searchKept = new Map<string, { at: number; found: TabelogCandidate[] }>();
+  let tabelogRestsUntil = 0;
+  let tabelogRefusals = 0;
+
+  const headers = { 'user-agent': USER_AGENT, 'accept-language': 'zh-TW,zh;q=0.9' };
   const ask = (url: string) =>
     slot(() =>
-      fetchImpl(url, {
-        headers: { 'user-agent': USER_AGENT, 'accept-language': 'zh-TW,zh;q=0.9' },
-        redirect: 'follow',
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      }),
+      fetchImpl(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }),
     );
+
+  /** A Tabelog page's text; undefined when it does not answer, or refuses (then it rests a while). */
+  async function tabelogAsk(url: string, again = true): Promise<string | undefined> {
+    if (now() < tabelogRestsUntil) return undefined;
+    try {
+      const response = await tabelogSlot(() =>
+        fetchImpl(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }),
+      );
+      if (response.status === 403 || response.status === 429) {
+        // Tabelog refuses a request now and then (a 429 the same URL is
+        // answered a moment later): asked once more; left alone after a few in a row.
+        if (++tabelogRefusals >= TABELOG_REFUSALS) {
+          tabelogRefusals = 0;
+          tabelogRestsUntil = now() + TABELOG_REST_MS;
+          return undefined;
+        }
+        if (!again) return undefined;
+        await new Promise((go) => setTimeout(go, tabelogRetryMs));
+        return tabelogAsk(url, false);
+      }
+      tabelogRefusals = 0;
+      return response.ok ? await response.text() : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * The restaurants Tabelog finds by `name`, in the prefecture when known.
+   * URLSearchParams writes a space as `+`: with `%20` Tabelog answered some names 429.
+   */
+  async function tabelogSearch(name: string, prefecture: string | null) {
+    const url = `${TABELOG_URL}${prefecture ? `${prefecture}/` : ''}rstLst/?${new URLSearchParams({ sw: name })}`;
+    // Kept a day like the rest: the search starts before Google says which place it is.
+    const hit = searchKept.get(url);
+    if (hit && now() - hit.at < TABELOG_KEEP_MS) return hit.found;
+    const html = await tabelogAsk(url);
+    if (html === undefined) return undefined;
+    const found = parseTabelogSearch(html);
+    searchKept.delete(url);
+    searchKept.set(url, { at: now(), found });
+    while (searchKept.size > MAX_KEPT) searchKept.delete(searchKept.keys().next().value!);
+    return found;
+  }
+
+  /**
+   * Tabelog's restaurant for a place Google puts in Japan: a search by the
+   * map's name, then Google's, and the likeliest restaurants' pages read until
+   * one is the place. Undefined when Tabelog did not answer (asked again later).
+   */
+  async function lookTabelog(
+    query: PlaceInfoQuery,
+    info: PlaceInfo,
+    early: Promise<TabelogCandidate[] | undefined> | null,
+  ): Promise<TabelogInfo | null | undefined> {
+    const names = unique([query.name, info.name]);
+    const prefecture = prefectureOf(query.address) ?? prefectureOf(info.address);
+    let candidates: TabelogCandidate[] = [];
+    let unanswered = false;
+    for (const [i, name] of names.entries()) {
+      const found = i === 0 && early ? await early : await tabelogSearch(name, prefecture);
+      // Not answered: the next name may be (Tabelog refused some searches by the URL).
+      if (found === undefined) unanswered = true;
+      else candidates = found;
+      if (candidates.length) break;
+    }
+    if (!candidates.length) return unanswered ? undefined : null;
+    // Tabelog's first and the likeliest by name (its Chinese name may be romanized: 燒肉Ushigoro).
+    const byName = [...candidates].sort(
+      (a, b) => bestLikeness(names, [b.name]) - bestLikeness(names, [a.name]),
+    );
+    const read = unique([byName[0]?.url ?? '', candidates[0]?.url ?? '']).slice(0, TABELOG_PAGES);
+    const place = { names, phone: info.phone, point: info.point ?? query.near };
+    for (const url of read) {
+      const html = await tabelogAsk(url);
+      if (html === undefined) return undefined;
+      const page = parseTabelogPage(html);
+      if (page && sameRestaurant(page, place)) return page.info;
+    }
+    return null;
+  }
+
+  function tabelogFor(
+    query: PlaceInfoQuery,
+    found: { info: PlaceInfo; id: string },
+    early: Promise<TabelogCandidate[] | undefined> | null,
+  ): Promise<TabelogInfo | null | undefined> {
+    const { info, id } = found;
+    if (!inJapan(info) || NOT_EATERY.test(info.category ?? '')) return Promise.resolve(null);
+    const hit = tabelogKept.get(id);
+    if (hit && now() - hit.at < TABELOG_KEEP_MS) return Promise.resolve(hit.info);
+    const pending = tabelogAsking.get(id);
+    if (pending) return pending;
+    const look = lookTabelog(query, info, early)
+      .catch(() => undefined)
+      .then((tabelog) => {
+        if (tabelog !== undefined) {
+          tabelogKept.delete(id);
+          tabelogKept.set(id, { at: now(), info: tabelog });
+          while (tabelogKept.size > MAX_KEPT) tabelogKept.delete(tabelogKept.keys().next().value!);
+        }
+        return tabelog;
+      })
+      .finally(() => tabelogAsking.delete(id));
+    tabelogAsking.set(id, look);
+    return look;
+  }
 
   async function embed(query: string) {
     const response = await ask(`${EMBED_URL}?q=${encodeURIComponent(query)}&output=embed&hl=zh-TW`);
@@ -429,30 +948,45 @@ export function createPlaceInfoLookup(fetchImpl: Fetch = fetch, now: () => numbe
     }
   }
 
-  /** `name address` first; the name alone only if what it finds is where the map put the pin. */
-  async function find({ name, address, near }: PlaceInfoQuery): Promise<PlaceInfo | null> {
+  /**
+   * `name address` first; the name alone only if what it finds is where the map
+   * put the pin. `partial`: Tabelog's part was still on its way.
+   */
+  async function find(query: PlaceInfoQuery): Promise<{ info: PlaceInfo | null; partial: boolean }> {
+    const { name, address, near } = query;
+    // An address in Japan: Tabelog is searched by the map's name while Google is asked.
+    const prefecture = prefectureOf(address);
+    const early = name.trim() && prefecture ? tabelogSearch(name.trim(), prefecture) : null;
     const first = [name, address].filter(Boolean).join(' ');
     let found = first ? await embed(first) : null;
     if (!found || !saysSomething(found.info)) {
-      if (!name || !address || !near) return null;
+      if (!name || !address || !near) return { info: null, partial: false };
       found = await embed(name);
       const point = found?.info.point;
       if (!found || !point || !saysSomething(found.info) || km(point, near) > NAME_ONLY_KM)
-        return null;
+        return { info: null, partial: false };
     }
-    return { ...found.info, ...(await more(found.id)) };
+    const tabelog = tabelogFor(query, found, early);
+    const extra = await more(found.id);
+    const said = await within(tabelog, tabelogWaitMs);
+    return {
+      info: { ...found.info, ...extra, tabelog: said ?? null },
+      partial: said === undefined,
+    };
   }
 
   return async function placeInfo(query: PlaceInfoQuery): Promise<PlaceInfo | null> {
     const key = JSON.stringify([query.name, query.address, query.near?.map((v) => v.toFixed(3))]);
     const hit = kept.get(key);
-    if (hit && now() - hit.at < (hit.info ? KEEP_MS : KEEP_MISS_MS)) return hit.info;
+    const keep = (entry: { info: PlaceInfo | null; partial: boolean }) =>
+      entry.partial ? KEEP_PARTIAL_MS : entry.info ? KEEP_MS : KEEP_MISS_MS;
+    if (hit && now() - hit.at < keep(hit)) return hit.info;
     const pending = asking.get(key);
     if (pending) return pending;
     const ask = find(query)
-      .then((info) => {
+      .then(({ info, partial }) => {
         kept.delete(key);
-        kept.set(key, { at: now(), info });
+        kept.set(key, { at: now(), info, partial });
         while (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value!);
         return info;
       })

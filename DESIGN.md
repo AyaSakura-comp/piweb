@@ -537,7 +537,44 @@ As the full-screen map opens, every place's card is asked for, the one in
 front first, then its neighbours, two at a time, and each card's photos are
 fetched at the size it shows them, so a swipe or a pin finds its card, photos
 and all, already here; each place is asked once. Only on the full-screen map: the transcript's
-map has no room for it, and piscord's live map has no such route (no card).
+map has no room for it. piscord's live map (`/m/<id>`) asks piscord, which
+answers with this same lookup for places on maps it drew, and nothing else
+(the page has no login).
+
+**Tabelog's part** (「如果是日本餐廳的話，可以多一些tabelog 的情報在資訊卡」,
+2026-12-02): a restaurant in Japan that Tabelog lists has, under Google's part
+and a hairline, Tabelog's (`tabelogBlock()`), 12px `--text-2`, a line each, cut
+short with an ellipsis: **Tabelog** (600, `--text-bright`), a `--star` ★ and
+the score to two places as Tabelog writes it (3.60, 600, `--text`), the count of
+reviews and Tabelog's kind; its awards, the latest of each kind, short
+(百名店 2026 · Award 2025 Bronze, 600 `--text`, an award icon in `--star`);
+the dinner and lunch budgets, each after a 12px `--text-dim` moon or sun
+(¥4,000–4,999, Tabelog's ranges); the nearest station and how far, and 公休日.
+A line with nothing to say is left out (a restaurant new to Tabelog has no score
+or budgets). The part is one link (at least 44px) to the restaurant on Tabelog's
+Chinese pages. 更多 then adds Tabelog's rows after Google's, under a hairline and
+the word Tabelog (11px, 600, `--text-dim`): how to get there, 訂位, payment
+(cards, e-money, QR codes), seats and smoking, the awards in full, and the
+titles of reviews on its page in 「」. The web tier finds it
+(`src/web/place-info.ts`) only for a place Google puts in Japan (its address
+says 日本, or its phone is +81) and of a kind Tabelog lists (not a temple, a
+station, a hotel…): Tabelog's Traditional Chinese pages (`tabelog.com/tw/`;
+its Japanese pages answer a script with Cloudflare's challenge) are searched
+by the map's name, then Google's, in the prefecture the address names
+(`?sw=`, a space written `+`: with `%20` Tabelog answered some names 429), and
+the pages of Tabelog's first result and the likeliest by name are read until one
+is the place: the same phone number within a kilometre (a chain may share
+one), else nearly the same name within 200 m (its own Japanese name or its
+Chinese one; 寿し and 壽司 count as the same, the branch 「大阪本店」 left off), or the
+same name within a kilometre. A search starts as soon as the address is in
+Japan, beside Google's, so the card waits ~0.3 s more (~1.3 s); it waits at
+most 2.5 s after Google's part, and one that comes later is there the next
+time the card is asked (that card is kept 30 s, not 15 minutes). Tabelog's
+answers are kept a day, a place it does not have too; at most two requests
+at once. Tabelog refuses a request now and then (429, the same address answered a
+moment later): a refused request is asked once more after 0.8 s, a refused
+search goes on to the next name, and after three refusals in a row Tabelog is
+left alone for 5 minutes.
 
 **In Discord** (「我想要讓discord 也可以操作…操作地圖」, 2026-11-28): piscord
 posts a ```map block as a still drawn by `placeMapStill()` on its snapshot page
