@@ -578,7 +578,12 @@ not answer. An address that names no city: within 800 km of what is known of
 two or more other places. A name found elsewhere is another place of that name:
 the street is used, or the place has no pin. An address that is only a city
 or county (「青花驕麻辣鍋 | 台北市」) is not looked up as an address: it would pin the
-place on the city's centre; its name is. The map's code and style load while the
+place on the city's centre; its name is. A Japanese address (one of the 47
+prefectures first) counts by its city with the prefecture (`大阪市 大阪府`, 80 km),
+not the prefecture, which Photon calls a state (600 km: a Namba yakiniku shop's
+name found the chain's Shinjuku shop, 2026-12-01); it is looked up by its 丁目
+(`千日前2-5-2` → `千日前2丁目`), then its district (`難波千日前`), since
+OpenStreetMap knows no Japanese block numbers. The map's code and style load while the
 places are looked up. Now ~1.9 s and ~3.2–3.8 s for those two maps (first
 view, fresh browser). Every answer is kept in this browser (`localStorage`
 `piweb.geocode.v1`, Photon's as `photon:<query>`; a miss is asked again after a

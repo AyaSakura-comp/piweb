@@ -88,12 +88,56 @@ export function placeQueries({ name, address }) {
   const noVillage = street.replace(/([縣市][^縣市]{1,4}?[鄉鎮市區])[^鄉鎮市區\d]{1,4}[村里](?=.)/, '$1');
   const unique = (list) => [...new Set(list.filter(Boolean))];
   const onlyArea = (query) => CJK_AREA.exec(query)?.[0].length === query.length;
+  const japan = japaneseAddress(first);
   return {
     names: unique([name, bare, alias]),
-    addresses: unique([street, noVillage, first]).filter((query) => !onlyArea(query)),
+    addresses: japan
+      ? unique([japan.chome, japan.district]).filter((query) => query !== japan.prefecture && query !== japan.city)
+      : unique([street, noVillage, first]).filter((query) => !onlyArea(query)),
     areas: areaQueries(address),
   };
 }
+
+/**
+ * A Japanese address's parts, or null for any other. piscord, 2026-12-01
+ * (「點開地點後沒有跑出詳細的資訊卡」, places in Namba):
+ *   「新宿焼肉 牛たんの檸檬 大阪本店 | 大阪府大阪市中央区千日前2-5-2 日本一歯科センタービル 1F」
+ * was pinned on the chain's Shinjuku shop: its name counted anywhere in 大阪府,
+ * which Photon calls a state (600 km, Tokyo inside); and
+ *   「寿し炉端 喜多郎寿し | 大阪府大阪市中央区難波千日前14-18」
+ * got no pin: OpenStreetMap knows no block numbers, nor a street in that form.
+ * So the name counts within the city (大阪市, 80 km); the address is looked up
+ * by its 丁目 (2-5-2 is 2丁目 5番 2号: 千日前二丁目, ~100 m off) and then by its
+ * district alone (難波千日前). `city` and `prefecture` are written in full
+ * (大阪府大阪市) and never looked up as a place: the pin would be their centre.
+ */
+function japaneseAddress(address) {
+  const head = JAPAN_PREFECTURE.exec(address);
+  if (!head) return null;
+  const prefecture = head[1];
+  const rest = address
+    .slice(head[0].length)
+    .replace(/[０-９]/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xfee0))
+    .replace(/[−‐－ー―]/g, '-');
+  const city = /^[^\s\d]{1,5}?[市区町村]/.exec(rest)?.[0] ?? '';
+  // Up to the first number or space: 大阪市中央区難波千日前.
+  const district = /^[^\s　\d]*/.exec(rest)[0];
+  // 千日前2丁目 as written (二丁目, 南3条西4丁目 too), or 千日前2丁目 from 千日前2-5-2.
+  const written = /^[^\s　]*?丁目/.exec(rest)?.[0];
+  const blocks = /^[^\s　\d]+?(\d+)-\d/.exec(rest);
+  const chome = written ?? (blocks ? `${district}${blocks[1]}丁目` : '');
+  return {
+    prefecture,
+    city: prefecture + city,
+    cityAlone: city,
+    district: district && prefecture + district,
+    chome: chome && prefecture + chome,
+  };
+}
+
+// The prefecture a Japanese address begins with, after any postcode or 日本:
+// one of the 47 (京都府 before 京都, which CJK_AREA would stop at).
+const JAPAN_PREFECTURE = /^(?:〒?\s*[\d-]{3,8}\s*)?(?:日本(?:国)?\s*)?(北海道|東京都|京都府|大阪府|[^\s\d,，、]{2,3}県)/;
 
 // The city or county an address begins with (台北市, 嘉義縣, 東京都, 大阪府), after
 // any postcode or country; 道 only as 北海道, since 市民大道 is a street.
@@ -106,6 +150,10 @@ const CJK_AREA = /^(?:〒?\s*[\d-]{3,8}\s*)?(?:(?:中華民國|台灣|臺灣|日
  * Francisco, CA` → `San Francisco, CA`). None when it names neither.
  */
 function areaQueries(address) {
+  // Japan: the city with its prefecture (Photon tells 府中市 東京都 from 府中市
+  // 広島県 that way), the prefecture only when the city is unknown.
+  const japan = japaneseAddress(address);
+  if (japan) return japan.cityAlone ? [`${japan.cityAlone} ${japan.prefecture}`, japan.prefecture] : [japan.prefecture];
   const cjk = CJK_AREA.exec(address)?.[1];
   if (cjk) return [...new Set([cjk, cjk.replace(/台/g, '臺')])];
   const parts = address.split(',').map((part) => part.trim()).filter(Boolean);

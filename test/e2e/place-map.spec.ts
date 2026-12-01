@@ -1431,6 +1431,47 @@ test('a name found far from where its address is gets no pin there', async ({ pa
   PHOTON_DOWN.clear();
 });
 
+// piscord, 2026-12-01 (「點開地點後沒有跑出詳細的資訊卡」, places in Namba): the
+// yakiniku shop's name found the chain's Shinjuku shop, and 大阪府 (a state to
+// Photon, 600 km) let Tokyo count; the sushi bar was found nowhere, since
+// OpenStreetMap knows no Japanese block numbers. A Japanese name counts within
+// its city, and the address is looked up by its 丁目, then its district.
+test('a Japanese address: the name counts within its city, the address by its 丁目 or district', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const { lookups, areas } = await fakeServices(page);
+  PHOTON_KNOWN['新宿焼肉 牛たんの檸檬 大阪本店'] = [35.6959661, 139.6980806]; // the Shinjuku shop
+  PHOTON_AREAS['大阪府'] = { at: [34.6198813, 135.490357], type: 'state' };
+  PHOTON_AREAS['大阪市 大阪府'] = { at: [34.6937569, 135.5014539], type: 'city' };
+  KNOWN['大阪府大阪市中央区千日前2丁目'] = [34.6661707, 135.5042764];
+  KNOWN['大阪府大阪市中央区難波千日前'] = [34.6643444, 135.5038988];
+  const places = [
+    { name: '寿し炉端 喜多郎寿し', address: '大阪府大阪市中央区難波千日前14-18' },
+    { name: '新宿焼肉 牛たんの檸檬 大阪本店', address: '大阪府大阪市中央区千日前2-5-2 日本一歯科センタービル 1F' },
+  ];
+  await routeApi(page, reply(`難波：\n\n${block(places)}`));
+  await open(page);
+  const card = page.locator('#messages .place-map');
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 20_000 });
+  await expect(card.locator('.place-map-marker')).toHaveText(['1', '2']);
+  const points = await page.evaluate(async (list) => (await import('/place-map.js')).locateAll(list), places);
+  expect(points).toEqual([
+    [34.6643444, 135.5038988],
+    [34.6661707, 135.5042764],
+  ]);
+  expect(areas.map((a) => a.q)).toContain('大阪市 大阪府');
+  // 14-18 is not a 丁目 here: asked, found nothing, then the district.
+  expect(lookups.map((l) => l.q)).toEqual(
+    expect.arrayContaining(['大阪府大阪市中央区難波千日前14丁目', '大阪府大阪市中央区難波千日前']),
+  );
+  expect(errors).toEqual([]);
+  delete PHOTON_KNOWN['新宿焼肉 牛たんの檸檬 大阪本店'];
+  delete PHOTON_AREAS['大阪府'];
+  delete PHOTON_AREAS['大阪市 大阪府'];
+  delete KNOWN['大阪府大阪市中央区千日前2丁目'];
+  delete KNOWN['大阪府大阪市中央区難波千日前'];
+});
+
 test('with Photon not answering at all, the city is asked of Nominatim before a name is taken', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
