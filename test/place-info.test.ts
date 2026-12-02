@@ -5,6 +5,7 @@ import {
   createPlaceInfoLookup,
   nameLikeness,
   parseEmbedPlace,
+  parseEmbedResults,
   parsePreviewPlace,
   parseTabelogPage,
   parseTabelogSearch,
@@ -19,8 +20,21 @@ import {
 // embed shows for a place, read from the data in its page. The pages here are
 // Google's own (fetched 2026-11-29), only their data kept.
 
-const page = (name: string) =>
+const fixture = (name: string) =>
   readFileSync(resolve(__dirname, 'fixtures/google-embed', `${name}.html`), 'utf8');
+/** A search that found a kind of place (コンビニ): six results, the shape of `several`. */
+const manyResults = () => {
+  const results = Array.from({ length: 6 }, (_, i) => [
+    [`${3778121538952674711n + BigInt(i)}`, `${2468650079242700924n + BigInt(i)}`],
+    `/g/11many${i}`,
+    null,
+    [357100000 + i * 1000, 1397750000 + i * 1000],
+    ...Array(10).fill(null),
+    'gcid:convenience_store',
+  ]);
+  return `<script>initEmbed(${JSON.stringify([null, null, null, null, null, [null, null, null, [[null, 'コンビニ', null, null, results, 6]]]])});</script>`;
+};
+const page = (name: string) => (name === 'many' ? manyResults() : fixture(name));
 // 「點開資訊可不可以多一點」 (2026-11-29): the place data Google Maps' own page
 // loads for a place, by its id (/maps/preview/place), fetched 2026-11-29 and
 // cut down to the fields read; reviewers' names and pictures left out.
@@ -167,6 +181,25 @@ describe("Google's card for a place", () => {
     expect(parseEmbedPlace('initEmbed([1, "unterminated')).toBeNull();
   });
 
+  it('reads the several places a search found, likeliest first; none for one place or a street', () => {
+    // Life, 2026-12-02 (「自己顯示不出來」): 伊豆榮 in 上野 is three restaurants to Google.
+    expect(parseEmbedResults(page('eel-branches'))).toEqual([
+      { cid: '13816667865528678733', point: [35.709671, 139.7726906], kind: 'unagi_restaurant' },
+      { cid: '12156716961988907616', point: [35.7148472, 139.771725], kind: 'unagi_restaurant' },
+      { cid: '11437707011704374010', point: [35.7093753, 139.771078], kind: 'unagi_restaurant' },
+    ]);
+    expect(parseEmbedResults(page('several'))).toHaveLength(2);
+    // The first one's own embed, by its cid: 本店.
+    expect(parseEmbedPlace(page('eel'))).toMatchObject({
+      name: '伊豆榮 本店',
+      point: [35.709671, 139.7726906],
+      category: '鰻魚料理餐廳',
+      phone: '+81 3-3831-0954',
+    });
+    for (const one of ['eel', 'hotpot', 'street']) expect(parseEmbedResults(page(one))).toEqual([]);
+    expect(parseEmbedResults('<html>Sorry…</html>')).toEqual([]);
+  });
+
   it('reads the query: a name or an address, and the pin when there is one', () => {
     const q = (s: string) => placeInfoQuery(new URLSearchParams(s));
     expect(q('name=A&address=B&near=25.04,121.55')).toEqual({
@@ -185,7 +218,9 @@ describe('asking Google', () => {
     const asked: string[] = [];
     const askedMore: string[] = [];
     const fetchImpl = vi.fn(async (url: string) => {
-      const { pathname, searchParams } = new URL(url);
+      const { hostname, pathname, searchParams } = new URL(url);
+      // (Tabelog, asked of a place in Japan, is tested below.)
+      if (hostname === 'tabelog.com') return new Response('', { status: 404 });
       if (pathname === '/maps/preview/place') {
         const id = searchParams.get('pb')!.match(/^!1m14!1s(0x[0-9a-f]+:0x[0-9a-f]+)!/)![1];
         askedMore.push(id);
@@ -194,7 +229,8 @@ describe('asking Google', () => {
         if (more === 'down' || !name) return new Response('', { status: 429 });
         return new Response(placeData(name), { status: 200 });
       }
-      const q = searchParams.get('q')!;
+      // A search by `q`, or one place's own embed by its `cid`.
+      const q = searchParams.get('q') ?? `cid:${searchParams.get('cid')}`;
       asked.push(q);
       const name = pages[q];
       if (name === 'down') return new Response('', { status: 503 });
@@ -243,7 +279,28 @@ describe('asking Google', () => {
     expect(fetchImpl.mock.calls[0][1]).toMatchObject({ redirect: 'follow' });
   });
 
-  it('several results for the name and address: the name alone, only where the pin is', async () => {
+  it("several results for the name and address: a few are its branches, Google's likeliest taken", async () => {
+    // Life, 2026-12-02 (「自己顯示不出來」): 伊豆榮's card never came.
+    const eel = answers({
+      '伊豆榮 東京都台東区上野': 'eel-branches',
+      'cid:13816667865528678733': 'eel',
+    });
+    const info = await createPlaceInfoLookup(eel.fetchImpl)({
+      name: '伊豆榮',
+      address: '東京都台東区上野',
+      near: [35.7117, 139.7762],
+    });
+    expect(info).toMatchObject({ name: '伊豆榮 本店', rating: 4.1, category: '鰻魚料理餐廳' });
+    expect(eel.asked).toEqual(['伊豆榮 東京都台東区上野', 'cid:13816667865528678733']);
+    // More than a few is a kind of place, not one: no card from it.
+    const many = answers({ 'コンビニ 東京都台東区上野': 'many' });
+    expect(
+      await createPlaceInfoLookup(many.fetchImpl)({ name: 'コンビニ', address: '東京都台東区上野', near: null }),
+    ).toBeNull();
+    expect(many.asked).toEqual(['コンビニ 東京都台東区上野']);
+  });
+
+  it('several results, none of which says anything: the name alone, only where the pin is', async () => {
     const place = {
       name: '中埔穀倉農創園區',
       address: '嘉義縣中埔鄉頂山門36號',
@@ -251,20 +308,26 @@ describe('asking Google', () => {
     };
     const { asked, askedMore, fetchImpl } = answers({
       '中埔穀倉農創園區 嘉義縣中埔鄉頂山門36號': 'several',
+      'cid:2468650079242700924': 'street',
       中埔穀倉農創園區: 'barn',
     });
     expect((await createPlaceInfoLookup(fetchImpl)(place))?.name).toBe('中埔穀倉農創園區');
-    expect(asked).toEqual(['中埔穀倉農創園區 嘉義縣中埔鄉頂山門36號', '中埔穀倉農創園區']);
+    expect(asked).toEqual([
+      '中埔穀倉農創園區 嘉義縣中埔鄉頂山門36號',
+      'cid:2468650079242700924',
+      '中埔穀倉農創園區',
+    ]);
     expect(askedMore).toEqual([IDS.barn]);
     // Pinned 40 km away, it is some other place of that name.
     expect(await createPlaceInfoLookup(fetchImpl)({ ...place, near: [23.8, 120.494] })).toBeNull();
     // With no pin to check it against, the name alone is not asked.
     const unpinned = answers({
       '中埔穀倉農創園區 嘉義縣中埔鄉頂山門36號': 'several',
+      'cid:2468650079242700924': 'street',
       中埔穀倉農創園區: 'barn',
     });
     expect(await createPlaceInfoLookup(unpinned.fetchImpl)({ ...place, near: null })).toBeNull();
-    expect(unpinned.asked).toHaveLength(1);
+    expect(unpinned.asked).toHaveLength(2);
   });
 
   it('the place data not answering leaves the card as the embed has it', async () => {
@@ -293,6 +356,34 @@ describe('asking Google', () => {
     await expect(lookup(HOTPOT)).rejects.toThrow('503');
     await expect(lookup(HOTPOT)).rejects.toThrow('503');
     expect(down.asked).toHaveLength(2);
+  });
+
+  it("pins a place where Google puts it: the place, else a few branches' likeliest; the card then asks no more", async () => {
+    const { asked, askedMore, fetchImpl } = answers({
+      '新肉多多 台北忠孝店 台北市大安區忠孝東路四段': 'hotpot',
+      '伊豆榮 東京都台東区上野': 'eel-branches',
+      台北市大安區忠孝東路四段: 'street',
+      'コンビニ 東京都台東区上野': 'many',
+    });
+    const lookup = createPlaceInfoLookup(fetchImpl);
+    const pins = await Promise.all([
+      lookup.locate(HOTPOT),
+      lookup.locate({ name: '伊豆榮', address: '東京都台東区上野' }),
+      // A street or an area is not a place: the map looks those up itself.
+      lookup.locate({ name: '', address: '台北市大安區忠孝東路四段' }),
+      lookup.locate({ name: 'コンビニ', address: '東京都台東区上野' }),
+      lookup.locate({ name: '查無此處', address: '' }),
+    ]);
+    expect(pins).toEqual([[25.0413533, 121.5506025], [35.709671, 139.7726906], null, null, null]);
+    // The branch's own page is not needed for its pin.
+    expect(asked).not.toContain('cid:13816667865528678733');
+    expect(askedMore).toEqual([]);
+    // The card asks for the page the pin was found on: it is kept.
+    await lookup({ ...HOTPOT, near: [25.04135, 121.5506] });
+    expect(asked.filter((q) => q.startsWith('新肉多多'))).toHaveLength(1);
+    // Google not answering: the map is told so (and looks the place up itself).
+    const down = answers({ '新肉多多 台北忠孝店 台北市大安區忠孝東路四段': 'down' });
+    await expect(createPlaceInfoLookup(down.fetchImpl).locate(HOTPOT)).rejects.toThrow('503');
   });
 
   it('sends at most three requests at once', async () => {
@@ -490,7 +581,48 @@ describe('asking Tabelog', () => {
     const info = await createPlaceInfoLookup(fetchImpl)(YAKINIKU);
     expect(info?.name).toBe('新宿燒肉 牛舌的檸檬 大阪本店');
     expect(info?.tabelog).toBeNull();
-    expect(asked).toHaveLength(2);
+    // The map's name, its page, then Google's name: the same restaurant, not read again.
+    expect(asked).toEqual([
+      `https://tabelog.com/tw/osaka/rstLst/?${new URLSearchParams({ sw: YAKINIKU.name })}`,
+      YAKINIKU_URL,
+      `https://tabelog.com/tw/osaka/rstLst/?${new URLSearchParams({ sw: '新宿燒肉 牛舌的檸檬 大阪本店' })}`,
+    ]);
+  });
+
+  it("the map's name finding other branches: Google's name is searched too", async () => {
+    // Life, 2026-12-02: 「伊豆榮」 finds five branches on Tabelog, and the two
+    // read were 梅川亭 and another 伊豆榮; Google's 「伊豆榮 本店」 finds 本店 alone.
+    const OTHER_URL = 'https://tabelog.com/tw/osaka/A2701/A270202/27999999/';
+    const asked: string[] = [];
+    const fetchImpl = vi.fn(async (url: string) => {
+      const { hostname, pathname, searchParams } = new URL(url);
+      if (hostname !== 'tabelog.com') {
+        if (pathname === '/maps/preview/place') return new Response('', { status: 429 });
+        return new Response(page('yakiniku'));
+      }
+      asked.push(url);
+      if (pathname.endsWith('/rstLst/')) {
+        const target = searchParams.get('sw') === YAKINIKU.name ? OTHER_URL : YAKINIKU_URL;
+        return new Response(
+          `<div class="list-rst" data-detail-url="${target}"><a class="list-rst__rst-name-target cpy-rst-name" href="${target}">新宿燒肉 牛舌之檸檬</a></div>`,
+        );
+      }
+      const html = tabelogPage('yakiniku');
+      if (url === YAKINIKU_URL) return new Response(html);
+      return new Response(
+        html
+          .replace('"telephone":"+81-6-6964-8265"', '"telephone":"+81-6-0000-0000"')
+          .replace(/"latitude":[\d.]+,"longitude":[\d.]+/, '"latitude":34.70,"longitude":135.50'),
+      );
+    });
+    const info = await createPlaceInfoLookup(fetchImpl)(YAKINIKU);
+    expect(info?.tabelog?.url).toBe(YAKINIKU_URL);
+    expect(asked).toEqual([
+      `https://tabelog.com/tw/osaka/rstLst/?${new URLSearchParams({ sw: YAKINIKU.name })}`,
+      OTHER_URL,
+      `https://tabelog.com/tw/osaka/rstLst/?${new URLSearchParams({ sw: '新宿燒肉 牛舌的檸檬 大阪本店' })}`,
+      YAKINIKU_URL,
+    ]);
   });
 
   it('a place outside Japan, or not a place to eat, has no Tabelog part', async () => {
@@ -535,11 +667,13 @@ describe('asking Tabelog', () => {
       asked[0],
       `https://tabelog.com/tw/osaka/rstLst/?${new URLSearchParams({ sw: '新宿燒肉 牛舌的檸檬 大阪本店' })}`,
     ]);
-    // The card is kept only 30 s: Google is asked again then, Tabelog not for 5 minutes.
-    const googleAsks = () => fetchImpl.mock.calls.filter(([url]) => url.startsWith('https://maps.google.com/')).length;
+    // The card is kept only 30 s: made again then (Google's embed page is
+    // kept, its place data asked again), Tabelog not asked for 5 minutes.
+    const googleAsks = (start: string) => fetchImpl.mock.calls.filter(([url]) => url.startsWith(start)).length;
     clock += 31 * 1000;
     await lookup(YAKINIKU);
-    expect(googleAsks()).toBe(2);
+    expect(googleAsks('https://maps.google.com/')).toBe(1);
+    expect(googleAsks('https://www.google.com/maps/preview/place')).toBe(2);
     expect(asked).toHaveLength(3);
     clock += 5 * 60 * 1000;
     await lookup(YAKINIKU);

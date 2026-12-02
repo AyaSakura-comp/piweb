@@ -129,6 +129,12 @@ const KEEP_MS = 15 * 60 * 1000;
 const KEEP_MISS_MS = 60 * 60 * 1000;
 const MAX_KEPT = 300;
 const MAX_AT_ONCE = 3;
+/**
+ * Several places for a name and its address, at most this many, are one
+ * place's branches (伊豆榮 本店, 梅川亭, 不忍亭): Google's likeliest is taken.
+ * More is a kind of place (コンビニ, twenty of them), not one.
+ */
+const MAX_BRANCHES = 5;
 /** A place found by its name alone counts only this near the map's pin. */
 const NAME_ONLY_KM = 5;
 /** What Tabelog says changes slowly: kept a day, and so is a place it does not have. */
@@ -285,6 +291,51 @@ function websiteOf(record: unknown[]): PlaceInfo['website'] {
 /** What the embed shows of its place, or null when it shows none (or several). */
 export function parseEmbedPlace(html: string): PlaceInfo | null {
   return embedPlace(html)?.info ?? null;
+}
+
+/** One of several places an embed found: its `cid` (which opens its own embed), where it is, its kind. */
+export interface EmbedResult {
+  cid: string;
+  point: [number, number] | null;
+  kind: string | null;
+}
+
+/** `[[id, cid], "/g/…", null, [lat×1e7, lon×1e7], …, "gcid:kind"]` */
+const isResult = (value: unknown): value is unknown[] =>
+  Array.isArray(value) &&
+  Array.isArray(value[0]) &&
+  typeof value[0][1] === 'string' &&
+  /^\d{1,20}$/.test(value[0][1]) &&
+  Array.isArray(value[3]);
+
+/**
+ * The places an embed found when it found several, Google's likeliest first;
+ * none when it shows one place, or nothing. Life, 2026-12-02 (eel restaurants
+ * in Tokyo, 「自己顯示不出來」): 「伊豆榮 | 東京都台東区上野」 is three
+ * restaurants to Google (本店, 梅川亭, 不忍亭), so the card had nothing to show.
+ */
+export function parseEmbedResults(html: string): EmbedResult[] {
+  const find = (node: unknown, depth: number): unknown[] | null => {
+    if (!Array.isArray(node) || depth > 12) return null;
+    if (node.length && node.every(isResult)) return node;
+    for (const child of node) {
+      const found = find(child, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  };
+  const list = find(embedData(html), 0) ?? [];
+  return list.map((result) => {
+    const [cid] = (result as [[string, string]])[0].slice(1);
+    const at = (result as unknown[])[3] as unknown[];
+    const point = [Number(at[0]) / 1e7, Number(at[1]) / 1e7];
+    const kind = (result as unknown[]).find((v): v is string => typeof v === 'string' && v.startsWith('gcid:'));
+    return {
+      cid,
+      point: isPoint(point) && point.every(Number.isFinite) ? (point as [number, number]) : null,
+      kind: kind ? kind.slice(5) : null,
+    };
+  });
 }
 
 /** The embed's place, with its id in Google Maps (`0x…:0x…`). */
@@ -756,6 +807,12 @@ export interface PlaceInfoQuery {
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
+/** An embed page read: the one place it shows, else the several it found. */
+interface EmbedPage {
+  place: { info: PlaceInfo; id: string } | null;
+  results: EmbedResult[];
+}
+
 /** Runs at most `most` of what it is given at once, the rest in turn. */
 function limiter(most: number) {
   let running = 0;
@@ -877,29 +934,34 @@ export function createPlaceInfoLookup(
   ): Promise<TabelogInfo | null | undefined> {
     const names = unique([query.name, info.name]);
     const prefecture = prefectureOf(query.address) ?? prefectureOf(info.address);
-    let candidates: TabelogCandidate[] = [];
-    let unanswered = false;
-    for (const [i, name] of names.entries()) {
-      const found = i === 0 && early ? await early : await tabelogSearch(name, prefecture);
-      // Not answered: the next name may be (Tabelog refused some searches by the URL).
-      if (found === undefined) unanswered = true;
-      else candidates = found;
-      if (candidates.length) break;
-    }
-    if (!candidates.length) return unanswered ? undefined : null;
-    // Tabelog's first and the likeliest by name (its Chinese name may be romanized: 燒肉Ushigoro).
-    const byName = [...candidates].sort(
-      (a, b) => bestLikeness(names, [b.name]) - bestLikeness(names, [a.name]),
-    );
-    const read = unique([byName[0]?.url ?? '', candidates[0]?.url ?? '']).slice(0, TABELOG_PAGES);
     const place = { names, phone: info.phone, point: info.point ?? query.near };
-    for (const url of read) {
-      const html = await tabelogAsk(url);
-      if (html === undefined) return undefined;
-      const page = parseTabelogPage(html);
-      if (page && sameRestaurant(page, place)) return page.info;
+    const read = new Set<string>();
+    let unanswered = false;
+    // The map's name, then Google's: 「伊豆榮」 finds five branches, none of the
+    // two read 上野's 本店; Google's 「伊豆榮 本店」 finds it alone (2026-12-02).
+    for (const [i, name] of names.entries()) {
+      const candidates = i === 0 && early ? await early : await tabelogSearch(name, prefecture);
+      // Not answered: the next name may be (Tabelog refused some searches by the URL).
+      if (candidates === undefined) {
+        unanswered = true;
+        continue;
+      }
+      // Tabelog's first and the likeliest by name (its Chinese name may be romanized: 燒肉Ushigoro).
+      const byName = [...candidates].sort(
+        (a, b) => bestLikeness(names, [b.name]) - bestLikeness(names, [a.name]),
+      );
+      const urls = unique([byName[0]?.url ?? '', candidates[0]?.url ?? ''])
+        .filter((url) => !read.has(url))
+        .slice(0, TABELOG_PAGES);
+      for (const url of urls) {
+        read.add(url);
+        const html = await tabelogAsk(url);
+        if (html === undefined) return undefined;
+        const page = parseTabelogPage(html);
+        if (page && sameRestaurant(page, place)) return page.info;
+      }
     }
-    return null;
+    return unanswered ? undefined : null;
   }
 
   function tabelogFor(
@@ -928,10 +990,56 @@ export function createPlaceInfoLookup(
     return look;
   }
 
+  /**
+   * Google's embed for a search (`q=…`, or `cid=…` for one place), read: kept
+   * like the cards, one request for all who ask meanwhile. The pin
+   * (`locate`) and then the card ask for the same page.
+   */
+  const pages = new Map<string, { at: number; page: EmbedPage }>();
+  const pagesAsking = new Map<string, Promise<EmbedPage>>();
+  function embedPage(search: string): Promise<EmbedPage> {
+    const hit = pages.get(search);
+    if (hit && now() - hit.at < KEEP_MS) return Promise.resolve(hit.page);
+    const pending = pagesAsking.get(search);
+    if (pending) return pending;
+    const asking = ask(`${EMBED_URL}?${search}&output=embed&hl=zh-TW`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Google Maps embed answered ${response.status}`);
+        const html = await response.text();
+        const page = { place: embedPlace(html), results: parseEmbedResults(html) };
+        pages.delete(search);
+        pages.set(search, { at: now(), page });
+        while (pages.size > MAX_KEPT) pages.delete(pages.keys().next().value!);
+        return page;
+      })
+      .finally(() => pagesAsking.delete(search));
+    pagesAsking.set(search, asking);
+    return asking;
+  }
+
+  const branches = (page: EmbedPage) => page.results.length > 0 && page.results.length <= MAX_BRANCHES;
+
+  /** The one place Google finds for `query`: the place it shows, or the likeliest of a few branches. */
   async function embed(query: string) {
-    const response = await ask(`${EMBED_URL}?q=${encodeURIComponent(query)}&output=embed&hl=zh-TW`);
-    if (!response.ok) throw new Error(`Google Maps embed answered ${response.status}`);
-    return embedPlace(await response.text());
+    const page = await embedPage(`q=${encodeURIComponent(query)}`);
+    if (page.place || !branches(page)) return page.place;
+    return (await embedPage(`cid=${page.results[0].cid}`)).place;
+  }
+
+  /**
+   * Where Google puts a place, for its pin on the map (「另外他載入地圖太久了」,
+   * 2026-12-02: ten places in Tokyo took 11 s, Photon refusing most of the
+   * thirty lookups sent at once and Nominatim answering one a second, and
+   * pinned each on its district's middle). The place Google shows for the name
+   * and address, or the likeliest of a few branches; null for a street, an
+   * area or nothing, which the map looks up itself.
+   */
+  async function locate(query: { name: string; address: string }): Promise<[number, number] | null> {
+    const search = [query.name, query.address].filter(Boolean).join(' ');
+    if (!search) return null;
+    const page = await embedPage(`q=${encodeURIComponent(search)}`);
+    if (page.place) return saysSomething(page.place.info) ? page.place.info.point : null;
+    return branches(page) ? page.results[0].point : null;
   }
 
   /** The rest of what Google Maps knows of place `id`; nothing more when it does not answer. */
@@ -975,7 +1083,7 @@ export function createPlaceInfoLookup(
     };
   }
 
-  return async function placeInfo(query: PlaceInfoQuery): Promise<PlaceInfo | null> {
+  const placeInfo = async (query: PlaceInfoQuery): Promise<PlaceInfo | null> => {
     const key = JSON.stringify([query.name, query.address, query.near?.map((v) => v.toFixed(3))]);
     const hit = kept.get(key);
     const keep = (entry: { info: PlaceInfo | null; partial: boolean }) =>
@@ -994,6 +1102,7 @@ export function createPlaceInfoLookup(
     asking.set(key, ask);
     return ask;
   };
+  return Object.assign(placeInfo, { locate });
 }
 
 /** The query in `/api/place-info?name=…&address=…&near=lat,lon`, or null when it names nothing. */

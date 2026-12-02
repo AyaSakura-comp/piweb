@@ -1580,6 +1580,55 @@ test('a place found nowhere keeps its row without a pin; none found leaves the l
   expect(asked).not.toContain('總爺藝文中心'); // Photon knew it
 });
 
+// Life, 2026-12-02 (「另外他載入地圖太久了」, ten eel restaurants in Tokyo): the
+// map took 11 s. Photon refused most of the thirty lookups sent at once, and
+// Nominatim answers one a second; each place was pinned on its district's
+// middle. The page's server asks Google for every place at once
+// (/api/place-point); only a place Google does not pin is looked up by Photon
+// and Nominatim, as before.
+test('Google pins every place at once; only a place it does not pin is looked up by Photon and Nominatim', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const { lookups, photon, areas } = await fakeServices(page);
+  await routeApi(page, reply(REPLY));
+  const GOOGLE: Record<string, [number, number]> = {
+    中埔穀倉農創園區: [23.4472834, 120.4929754],
+    府城市集: [22.9971, 120.2012],
+  };
+  const pointsAsked: Array<{ name: string; address: string; at: number }> = [];
+  await page.route('**/api/place-point?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const name = params.get('name') ?? '';
+    pointsAsked.push({ name, address: params.get('address') ?? '', at: Date.now() });
+    return route.fulfill({ json: { point: GOOGLE[name] ?? null } });
+  });
+  await open(page);
+  const card = page.locator('#messages .place-map');
+  await expect(card).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+  await expect(card.locator('.place-map-marker')).toHaveText(['1', '2', '3']);
+  // Every place asked of Google, by its name and address, together.
+  expect(pointsAsked.map(({ name, address }) => ({ name, address }))).toEqual(PLACES);
+  expect(pointsAsked.at(-1)!.at - pointsAsked[0].at).toBeLessThan(500);
+  // Only 總爺藝文中心 (Google had no one place there): its name by Photon,
+  // within its city, its street by Nominatim alongside; nothing of the places
+  // Google pinned.
+  expect(photon.map((p) => p.q)).toEqual(['總爺藝文中心']);
+  expect([...new Set(areas.map((a) => a.q))]).toEqual(['臺南市']);
+  expect(lookups.map((l) => l.q)).toEqual(placeQueries(PLACES[1]).addresses.slice(0, lookups.length));
+  expect(lookups.length).toBeLessThanOrEqual(1);
+  // North to south, as Google and Photon put them.
+  const tips = await pinTips(page);
+  expect(tips[0].y).toBeLessThan(tips[1].y);
+  expect(tips[1].y).toBeLessThan(tips[2].y);
+  // Kept in this browser: the next page asks no one.
+  await page.reload();
+  await expect(page.locator('#messages .place-map')).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
+  expect(pointsAsked).toHaveLength(3);
+  expect(photon).toHaveLength(1);
+  expect(lookups.length).toBeLessThanOrEqual(1);
+  expect(errors).toEqual([]);
+});
+
 // Life, 2026-11-28 (「這個標錯了」, a phone screenshot): Taipei hot-pot places,
 // and 「詹記麻辣鍋 | 台北市萬華區西門大世界美食街」 pinned in San Francisco. Photon
 // had not answered for it, Nominatim knew no such street, and Nominatim's name

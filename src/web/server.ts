@@ -647,6 +647,24 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
 
+  // Where Google puts a place, for its pin on a ```map block's map; null when
+  // Google shows no one place there, and the page looks it up itself
+  // (place-info.ts locate).
+  if (method === 'GET' && path === '/api/place-point') {
+    const query = placeInfoQuery(url.searchParams);
+    if (!query) {
+      sendJson(res, 400, { error: 'Name a place' });
+      return;
+    }
+    try {
+      sendJson(res, 200, { point: await placeInfo.locate(query) });
+    } catch (error) {
+      logger.info({ err: error, name: query.name }, 'Place point lookup failed');
+      sendJson(res, 502, { error: 'Google Maps did not answer' });
+    }
+    return;
+  }
+
   // A link opened inside the app: whether its site can be shown in a frame,
   // else its page without scripts, else only the browser (link-view.ts).
   if (method === 'GET' && path === '/api/link-view') {

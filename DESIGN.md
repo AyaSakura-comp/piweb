@@ -526,9 +526,11 @@ past a side pans the map until it is in sight, unless a finger has moved the
 map since. No pin, or nothing from Google, no card. The web tier reads the card
 from Google's keyless map embed (`/api/place-info` → `src/web/place-info.ts`,
 the ~4 KB page "Share → Embed a map" gives, which carries the card as data;
-no API key): the name with its address, and the name alone only when what it
-finds is within 5 km of the pin; a street (no rating, kind, hours or phone)
-has none. The photos, description, review lines and mentions come from the
+no API key): the name with its address (several found, up to five: the
+likeliest, by its own embed, `cid=`; 「自己顯示不出來」, 2026-12-02: 伊豆榮 in 上野
+is three restaurants to Google and had no card), and the name alone only when
+what it finds is within 5 km of the pin; a street (no rating, kind, hours or
+phone) has none. The photos, description, review lines and mentions come from the
 place data Google Maps' own page loads (`/maps/preview/place`, asked by the
 place's id from the embed, ~30 KB, ~0.2 s); when it does not answer, the card
 is the embed's alone. Answers are kept 15 minutes (hours go stale), none at all for an
@@ -593,7 +595,22 @@ map), kept as a picture and the WebGL map thrown away, one at a time, so a long
 transcript never runs out of WebGL contexts; only a map being moved holds a
 live one (above). It is redrawn when the theme switches or its size changes.
 
-Places are found from the browser by two OpenStreetMap lookups side by side
+Places are found first by the page's server in Google's keyless embed
+(`GET /api/place-point` → `locate()` in `src/web/place-info.ts`; piscord serves
+the same for its maps): every place at once, about a third of a second each,
+three at a time, the place Google shows for the name and address, or the
+likeliest of up to five it found (a name with branches: 伊豆榮 in 上野 is three
+restaurants). More than five is a kind of place (コンビニ), and a street or an
+area is not a place: those, and anything when the server does not answer, go
+to the OpenStreetMap lookups below as soon as Google has said so
+(「另外他載入地圖太久了」, 2026-12-02: ten eel restaurants in Tokyo took 11 s,
+Photon refusing 24 of the 30 lookups sent at once and Nominatim answering one
+a second, each pinned on its district's middle; by Google 1.4 s, each on the
+restaurant). The card the map shows later asks for the same embed page, kept on
+the server. Google's answers are kept in this browser like the others
+(`google:<name>\n<address>`).
+
+The OpenStreetMap lookups run side by side
 (「那個地圖要載入好久」, 2026-11-28: two factories took 8.8 s, 7.7 s of it one
 Nominatim request a second, eight deep; seven places 12.4 s). Photon
 (komoot, no per-second limit) gets every name at once (the name, without and

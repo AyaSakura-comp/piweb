@@ -21,9 +21,10 @@
  * Why not Google's embed: with no Maps API key, the only embed that pins
  * several places is a driving route (A → B → C), which covers the map with its
  * stops panel, a route line and a drive-time bubble, and its one-finger drags
- * fight the transcript's scrolling. So the places are found with OpenStreetMap's
+ * fight the transcript's scrolling. So the places are found by this page's
+ * server in Google's embed (googlePoint), else with OpenStreetMap's Photon and
  * Nominatim (one request a second, as its usage policy asks; every answer is
- * kept in this browser) and drawn here; Google Maps is one tap away.
+ * kept in this browser), and drawn here; Google Maps is one tap away.
  *
  * Model text only ever reaches the DOM as text nodes and URL query values.
  */
@@ -329,6 +330,41 @@ function middle(points) {
   return [median(points.map(([lat]) => lat)), median(points.map(([, lon]) => lon))];
 }
 
+/**
+ * Where Google puts a place, asked of this page's server (`/api/place-point`,
+ * place-info.ts locate), all places at once: the place itself, not its
+ * district's middle, in about a third of a second (「另外他載入地圖太久了」,
+ * 2026-12-02: ten places in Tokyo took 11 s by Photon and Nominatim). A point,
+ * null when Google shows no one place there (kept like Nominatim's misses), or
+ * undefined when the server cannot say (no such route, refused, slow).
+ */
+export function googlePoint({ name, address }) {
+  const key = `google:${name}\n${address}`;
+  const known = cached(key);
+  if (known !== undefined) return Promise.resolve(known);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LOOKUP_TIMEOUT_MS);
+  const params = new URLSearchParams({ name: name ?? '', address: address ?? '' });
+  return fetch(`/api/place-point?${params}`, {
+    credentials: 'same-origin',
+    headers: { accept: 'application/json' },
+    signal: controller.signal,
+  })
+    .then((response) => (response.ok ? response.json() : undefined))
+    .then((body) => {
+      if (!body || !('point' in body)) return undefined;
+      const point = body.point;
+      if (Array.isArray(point) && point.length === 2 && point.every(Number.isFinite)) {
+        remember(key, point);
+        return point;
+      }
+      remember(key, { miss: Date.now() });
+      return null;
+    })
+    .catch(() => undefined)
+    .finally(() => clearTimeout(timer));
+}
+
 /** The first point of `queries` (best first) that `find` knows, asked all at once. */
 async function firstFound(queries, find) {
   const answers = queries.map((query) => find(query));
@@ -339,16 +375,28 @@ async function firstFound(queries, find) {
   return null;
 }
 
-/** Each place's point, or null where neither lookup knows it. */
+/** Each place's point, or null where no lookup knows it. */
 export async function locateAll(places) {
   const queries = places.map(placeQueries);
   // What is known so far of each place: its city or county, and its point.
   const areaAt = places.map(() => null);
   const pointAt = places.map(() => null);
+  const done = places.map(() => false);
+  // Google first, every place at once; only a place it does not pin is
+  // looked up by Photon and Nominatim below, as soon as Google has said so.
+  const google = places.map((place) => googlePoint(place));
+  google.forEach((answer, i) =>
+    answer.then((point) => {
+      if (point) [done[i], pointAt[i]] = [true, point];
+    }),
+  );
+  const unpinned = (i) => google[i].then((point) => !point);
   // Each address's city or county, asked of Photon alongside the names; of
   // Nominatim only when a name needs checking and Photon has not answered.
-  const photonAreas = queries.map(({ areas }) =>
-    firstFound(areas, findArea).then((area) => (area ? [...area] : null)),
+  const photonAreas = queries.map(({ areas }, i) =>
+    unpinned(i).then((asked) =>
+      asked ? firstFound(areas, findArea).then((area) => (area ? [...area] : null)) : null,
+    ),
   );
   photonAreas.forEach((answer, i) => answer.then((area) => (areaAt[i] ??= area)));
   const ownArea = queries.map(({ areas }, i) => {
@@ -377,10 +425,10 @@ export async function locateAll(places) {
 
   // A name Photon found where its address says is the place itself.
   const named = queries.map(async ({ names }, i) => {
+    if (!(await unpinned(i))) return google[i];
     const point = await firstFound(names, photon);
     return (await fits(i, point)) ? point : null;
   });
-  const done = places.map(() => false);
   named.forEach((answer, i) =>
     answer.then((point) => {
       if (point) [done[i], pointAt[i]] = [true, point];
@@ -388,6 +436,7 @@ export async function locateAll(places) {
   );
   // Nominatim: the streets, then the names Photon did not know (where they fit).
   const byStreet = queries.map(async ({ names, addresses }, i) => {
+    if (!(await unpinned(i))) return null;
     for (const query of addresses) {
       if (done[i]) return null;
       const point = await geocode(query, () => done[i]);

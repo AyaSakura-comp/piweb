@@ -26,6 +26,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- A place map's places are pinned where Google puts them, all at once: the page asks its server (`GET /api/place-point`, Google's keyless embed), and only a place Google has no one answer for is looked up with Photon and Nominatim as before. Ten restaurants in Tokyo took 11 s and were pinned on their districts' middles; now about 1.5 s, each on the restaurant. piscord's live map and Discord pictures do the same
 - A place map moves where it is in the transcript: a drag any way moves it, two fingers pinch it, and a card brought to the front brings its place back into sight; a finger on the map never scrolls the conversation. A tap still opens it full screen. With a mouse a drag moves it and a trackpad pinch (or ⌘/Ctrl and the wheel) zooms it once it has been moved. It stays a picture until moved and holds one live map at a time, let go (its view kept as the picture) once off screen, another map is moved, the full-screen map opens, the app goes to the background or after 30 s untouched
 - A place map's pins are flat 2D map pins with the number in the head and the tip on the place (they were numbered dots)
 - A tapped Dashboard pane grows until 140px of its transcript are in sight (was 180px), still to an 80-column line and at least 1.5× its height, never past 60% of the stage: a bit bigger, not the most the others allow
@@ -38,6 +39,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A place Google finds as a few branches (伊豆榮 in 上野: 本店, 梅川亭, 不忍亭) had no card on the full-screen map; it now has the likeliest one's. Its Tabelog part is searched by Google's name too when the map's name finds only other branches
 - A tall card on the full-screen place map is no longer left with its top under ✕ when the map opens: where it lay was measured while the map was still scaling in, so the map moved 8px short
 - Place maps pin Japanese addresses where they are: a name found by OpenStreetMap counts only within the address's city (a Namba shop's name had found the chain's Shinjuku shop, since the whole of 大阪府 counted as 600 km), and the address is looked up by its 丁目, then its district, which OpenStreetMap knows (it knows no block numbers, so 「難波千日前14-18」 found nothing)
 - The full-screen place map no longer lags behind a swipe: every place's Google card (and its photos) is fetched as the map opens, nearest first, so the card is there when the cards stop or a pin is tapped, and the map brings the place and its card into sight in one move instead of stopping, waiting half a second for the card, then moving again to make room. A card that failed to load one of its photos no longer has the other cover the whole card
