@@ -179,6 +179,48 @@ loads without the model does the turn end, with `agy 已經沒有 <id> 這個模
 
 `test/agy-retry.test.ts` plays Google's side with a fake agy.
 
+### A print window that runs out is not the end of the turn
+
+On 2026-12-04 (「agy 會在這種等待的時候突然完全沒有回應」) a two-hour agy turn
+ended on 「現在重新編譯 V2 並檢查所有 kernel…」 and nothing more. agy 1.5.24's
+`--print-timeout` does not stop a turn. When the window (measured from the last
+message PiWeb wrote to agy's stdin) runs out, agy prints a result with the text
+so far, stops printing, and exits once stdin closes:
+
+```json
+{"status": "SUCCESS", "response": "Waiting for the first command to finish.\n", "finished_reason": "print_timeout"}
+```
+
+PiWeb took that as the reply. That turn ran one 60m window, was kept going by
+chance (a background task was pending, so PiWeb sent its reconciliation
+message), and the next window closed it while agy was retrying a 503.
+
+Now `runAgyAttempt()` answers a window that ran out with `AGY_KEEP_GOING`
+("not a new request … keep working on that request") on the still-open stdin.
+agy forwards it into the running turn (`Forwarding mid-turn user message`) and
+prints on, through to the real result, which has no `finished_reason`. A window
+counts as run out when:
+
+- the result says `finished_reason: print_timeout`, or
+- the result says `finished_reason: error` and arrived one window after
+  PiWeb's last message. A window that saw a model error (503, agy retrying it
+  itself) is labelled `error` with that error's text (seen live twice on one
+  turn). agy's stderr note (`print timeout after …`) is not always written and
+  can trail the result on its own pipe, so it is not read.
+
+A window is not kept going when a tool call has run through all of it (a
+foreground daemon, what the print timeout is for). That turn ends with an
+error naming the call. A result that ran out a window, or one agy ended early
+(`error`, `interrupted`), is never delivered as the reply, though agy exits 0
+with text. `AGY_TURN_LIMIT` (6h) bounds a turn however many windows it is kept
+going through; reaching it ends the turn with a reply saying so ("continue"
+picks it up), not the silent abort the old 3 × print-timeout cap gave.
+
+Measured on the real agy with `AGY_PRINT_TIMEOUT=30s` and three 20 s commands:
+three windows ran out, each was kept going, and the turn ended with
+`ALL DONE one two three`; in one run a window that saw a 503 was kept going
+by its timing. `test/agy-print-timeout.test.ts` plays agy with a fake.
+
 ## Configuration
 
 | variable                | default | meaning                                               |
@@ -186,7 +228,8 @@ loads without the model does the turn end, with `agy 已經沒有 <id> 這個模
 | `AGY_ENABLED`           | `true`  | offer agy models at all                               |
 | `AGY_BIN`               | `agy`   | binary path                                           |
 | `AGY_MODELS_TIMEOUT_MS` | `20000` | catalog probe timeout                                 |
-| `AGY_PRINT_TIMEOUT`     | `15m`   | passed as `--print-timeout` (agy's own default is 5m) |
+| `AGY_PRINT_TIMEOUT`     | `60m`   | passed as `--print-timeout` (agy's own default is 5m); a window that runs out is kept going (see above) |
+| `AGY_TURN_LIMIT`        | `6h`    | longest one turn may run, across print windows; then it stops with a reply saying so |
 | `AGY_SKIP_PERMISSIONS`  | `true`  | `--dangerously-skip-permissions`; see above           |
 | `AGY_RETRY_DELAYS`      | `15s,30s,60s,120s` | waits before re-running a turn Google's servers failed in passing; `off` = none |
 

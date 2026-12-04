@@ -282,8 +282,20 @@ export const config = {
    * browser server without detaching, and run_command waited on it forever), and
    * a long cap turns that into a session locked up for hours. 60m covers real
    * work while still self-healing from a wedged tool.
+   *
+   * Since agy 1.5.24 it no longer ends the turn: agy prints a partial result
+   * (`finished_reason: print_timeout`) and stops printing. PiWeb then keeps the
+   * turn going (AGY_KEEP_GOING in src/agent/agy.ts) unless a tool call has run
+   * through the whole window, which is the wedged case this cap is for.
    */
   agyPrintTimeout: env('AGY_PRINT_TIMEOUT', '60m'),
+
+  /**
+   * The longest one agy turn may run, however many print windows it is kept
+   * going through; PiWeb then stops it and says so in the reply ("continue"
+   * picks it up). Long optimisation runs here take two hours and more.
+   */
+  agyTurnLimit: env('AGY_TURN_LIMIT', '6h'),
 
   /**
    * How long a single agy tool call may run before the transcript says so.

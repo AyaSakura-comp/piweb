@@ -39,6 +39,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- An agy turn no longer ends mid-work after an hour. agy's 60-minute print window, run out while the turn was still working (or waiting out a Google 503), gave back its text so far — 「現在重新編譯 V2 並檢查…」 — and piweb delivered it as the reply, leaving the session silent. piweb now keeps the turn going through each window to its real answer; only a tool call stuck through a whole window ends it, with an error naming the call. A turn longer than `AGY_TURN_LIMIT` (6 h) ends with a reply saying so instead of stopping in silence
 - A place Google finds as a few branches (伊豆榮 in 上野: 本店, 梅川亭, 不忍亭) had no card on the full-screen map; it now has the likeliest one's. Its Tabelog part is searched by Google's name too when the map's name finds only other branches
 - A tall card on the full-screen place map is no longer left with its top under ✕ when the map opens: where it lay was measured while the map was still scaling in, so the map moved 8px short
 - Place maps pin Japanese addresses where they are: a name found by OpenStreetMap counts only within the address's city (a Namba shop's name had found the chain's Shinjuku shop, since the whole of 大阪府 counted as 600 km), and the address is looked up by its 丁目, then its district, which OpenStreetMap knows (it knows no block numbers, so 「難波千日前14-18」 found nothing)

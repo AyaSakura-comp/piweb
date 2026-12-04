@@ -1322,7 +1322,8 @@ contains `agy/*` refs. Config knobs (all optional):
 | `AGY_ENABLED`            | `true`   | offer agy models at all             |
 | `AGY_BIN`                | `agy`    | binary path (set it; see above)     |
 | `AGY_MODELS_TIMEOUT_MS`  | `20000`  | `agy models` probe timeout          |
-| `AGY_PRINT_TIMEOUT`      | `60m`    | passed as `--print-timeout`         |
+| `AGY_PRINT_TIMEOUT`      | `60m`    | passed as `--print-timeout`; a window that runs out mid-turn is kept going |
+| `AGY_TURN_LIMIT`         | `6h`     | longest one agy turn may run, then a reply says it stopped |
 | `AGY_SKIP_PERMISSIONS`   | `true`   | `--dangerously-skip-permissions`    |
 | `AGY_TMUX_BIN`           | per OS   | tmux for agy's `/btw` (TUI only)    |
 | `AGY_TOOL_STALL_WARN_MS` | `120000` | when a stuck tool call is announced |
@@ -1552,6 +1553,7 @@ switch, Session paused) keep it.
     is retried the same way unless a fresh `agy models` loads without that model: right after a boot agy
     refuses every model because its own list fetch timed out (2026-11-22).
   - **Agy Termination and Timeout Disambiguation**: When agy exits via `SIGTERM` / `SIGKILL` (or code 143/137), `formatAgyError()` returns `exited with code 143 (SIGTERM)` rather than misreporting a 60m print-timeout, enabling `queue.ts` auto-requeue. `timeout waiting for response` is only attributed to `AGY_PRINT_TIMEOUT` if elapsed turn time actually approached the timeout threshold (`>= 80%`).
+  - **Agy print windows are not the end of a turn** (`runAgyAttempt()`): agy ≥1.5.24 answers `--print-timeout` with a partial result (`finished_reason: print_timeout`, or `error` when a 503 fell in that window) and exits once stdin closes. PiWeb sends `AGY_KEEP_GOING` on the open stdin instead, so the same turn prints on to its real result. A window counts as run out by its label, or by an `error` result arriving one window after PiWeb's last message. A partial or early-ended result is never delivered as the reply. A tool call wedged through a whole window still ends the turn, and `AGY_TURN_LIMIT` (6h) ends any turn with a reply saying so, not a silent abort. See `docs/agy-bridge.md` "A print window that runs out is not the end of the turn"; `test/agy-print-timeout.test.ts`.
   - **E2E Test**: `test/e2e/agy-interaction.spec.ts` verifies the full agy lifecycle (model selection, `/agy-usage` command, SSE thinking/tool/reply streaming, details toggles, and clean termination handling).
 - **Do not restart the worker while a run is in flight** — it SIGTERMs the user's
   pi and (before the above) silently dropped their message. Check first:

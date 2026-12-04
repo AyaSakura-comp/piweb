@@ -247,6 +247,8 @@ export function translateAgyEvent(raw: any): {
   finalText?: string;
   status?: string;
   errorText?: string;
+  /** agy's result.finished_reason: `print_timeout` when --print-timeout cut the output, absent when the turn finished. */
+  finishedReason?: string;
   subagents?: AgySubagentRecord[];
 } {
   if (!raw || typeof raw !== 'object') return { events: [] };
@@ -268,6 +270,7 @@ export function translateAgyEvent(raw: any): {
       // agy explains the failure here; without it the user only ever sees
       // "agy failed (ERROR)", which says nothing actionable.
       errorText: typeof result.error === 'string' ? result.error : undefined,
+      finishedReason: typeof result.finished_reason === 'string' ? result.finished_reason : undefined,
     };
   }
 
@@ -690,6 +693,25 @@ export const AGY_RETRY_CONTINUE =
   'not because of anything you did. Carry on with that message now, from where it stopped; ' +
   'do not redo steps that already finished.';
 
+/**
+ * What PiWeb sends when agy's --print-timeout ends its output while the turn
+ * is still running. Since agy 1.5.24 that timeout no longer stops the turn: it
+ * reports `status: SUCCESS, finished_reason: print_timeout` with whatever text
+ * the model had written so far ("Now I'll rebuild…"), stops printing, and
+ * exits when stdin closes. Taking that as the reply ended a two-hour turn on a
+ * sentence promising more work. A message on the still-open stdin joins the
+ * running turn and agy prints again, through to the real result.
+ */
+export const AGY_KEEP_GOING =
+  'PiWeb: this is not a new request. PiWeb\'s output window ended while you were still working on the request above, ' +
+  'so it is checking in. Keep working on that request from where you are; do not restart steps that already finished, ' +
+  'and do not answer this note.';
+
+/** Whether agy's --print-timeout, not the end of the turn, produced this result. */
+export function isPrintTimeoutResult(result: { finishedReason?: string; errorText?: string }): boolean {
+  return result.finishedReason === 'print_timeout' || /\bprint timeout\b/i.test(result.errorText ?? '');
+}
+
 /** Whether agy recorded a message of this attempt in the conversation. */
 function messageRecorded(conversationId: string | undefined, since: number): boolean {
   if (!conversationId) return false;
@@ -864,6 +886,9 @@ async function runAgyAttempt(
 
   const turnStartedAt = Date.now();
   const printTimeoutMs = parseDurationMs(config.agyPrintTimeout) ?? 3_600_000;
+  // Measured: each window's result came 30.0–30.1 s after the message for a 30s window.
+  const printWindowSlackMs = Math.min(5_000, printTimeoutMs / 10);
+  const turnLimitMs = parseDurationMs(config.agyTurnLimit) ?? 6 * 3_600_000;
   const attempt: AgyAttempt = { result: { ok: false, text: '' }, failure: '', sentEffort };
 
   await ensureFreshAgyToken().catch(() => undefined);
@@ -920,15 +945,39 @@ async function runAgyAttempt(
     const watchedChildren = new Map<string, AgySubagentRecord>();
     const ownsTurn = () => !opts?.signal?.aborted && !childWatchAbort.signal.aborted && (opts?.isCurrent?.() ?? true);
 
-    const onAbort = () => {
+    // The last result agy printed came from --print-timeout, not the end of the
+    // turn: its text is partial. Cleared when a later result arrives.
+    let cutOff = false;
+    let keptGoing = 0;
+    // The last result's finished_reason (absent when the turn ended normally).
+    let finishedReason: string | undefined;
+    // agy's print window runs from PiWeb's last message on its stdin. A window
+    // that saw a model error (503, agy retrying it) ends labelled `error` with
+    // that error's text, not `print_timeout`, and agy's stderr note for it is
+    // not always written; when it ended still tells it from a failed turn.
+    let lastInputAt = Date.now();
+    const sendInput = (content: string) => {
+      lastInputAt = Date.now();
+      proc.stdin.write(JSON.stringify({ event: 'user', message: { content } }) + '\n');
+    };
+    // PiWeb's own cap on one turn ran out (AGY_TURN_LIMIT); said in the reply.
+    let overTurnLimit = false;
+
+    const stopTree = () => {
       childWatchAbort.abort();
-      aborted = true;
       killTree('SIGTERM');
       // A grandchild that ignores SIGTERM would otherwise keep the group alive.
       setTimeout(() => killTree('SIGKILL'), 5_000).unref();
     };
+    const onAbort = () => {
+      aborted = true;
+      stopTree();
+    };
     opts?.signal?.addEventListener('abort', onAbort, { once: true });
-    const lifetimeTimer = setTimeout(onAbort, Math.max(1000, printTimeoutMs) * 3);
+    const lifetimeTimer = setTimeout(() => {
+      overTurnLimit = true;
+      stopTree();
+    }, Math.max(turnLimitMs, printTimeoutMs));
     lifetimeTimer.unref();
 
     const emit = (event: AgyPiEvent) => {
@@ -990,22 +1039,43 @@ async function runAgyAttempt(
       if (translated.status) status = translated.status;
       if (translated.errorText) agyErrorText = translated.errorText;
       if (parsed.event === 'result') {
-        if (seenConversationId && ownsTurn()) publishCommands(commandTracker.observeTranscript(readAgyTaskTranscript(seenConversationId)));
-        const pending = commandTracker.pending();
-        if (status === 'SUCCESS' && pending.length && reconciliationTurns < 2 && ownsTurn()) {
-          reconciliationTurns++;
-          proc.stdin.write(JSON.stringify({ event: 'user', message: { content:
-            'PiWeb completion reconciliation. Inspect existing tasks ' + pending.join(', ') +
-            ' using manage_task Action=status. Do not rerun or relaunch any command. Wait for these existing tasks if still running. Report actual output, exit status or cancellation, then continue the original user request where appropriate. Do not promise a later reply.'
-          } }) + '\n');
-        } else proc.stdin.end();
+        finishedReason = translated.finishedReason;
+        // Each result speaks for its own window; an earlier window's error is history.
+        agyErrorText = translated.errorText ?? '';
+        const windowRanOut =
+          finishedReason === 'error' && Date.now() - lastInputAt >= printTimeoutMs - printWindowSlackMs;
+        cutOff = isPrintTimeoutResult(translated) || windowRanOut;
+        answerResult();
       }
+    };
+    /** Keep the turn going, reconcile background tasks, or close stdin so agy exits. */
+    const answerResult = () => {
+      if (seenConversationId && ownsTurn()) publishCommands(commandTracker.observeTranscript(readAgyTaskTranscript(seenConversationId)));
+      const pending = commandTracker.pending();
+      // A tool call that has run through a whole print window is wedged (a
+      // foreground daemon); keeping that turn going would only hold the
+      // channel until AGY_TURN_LIMIT. Anything else is still working.
+      const wedged = Boolean(outstanding && Date.now() - outstanding.startedAt >= printTimeoutMs);
+      if (cutOff && !wedged && ownsTurn()) {
+        keptGoing++;
+        logger.info(
+          { channelFolder, keptGoing, finishedReason, elapsedMs: Date.now() - turnStartedAt },
+          'agy print window ended mid-turn; keeping the turn going',
+        );
+        sendInput(AGY_KEEP_GOING);
+      } else if (!cutOff && status === 'SUCCESS' && pending.length && reconciliationTurns < 2 && ownsTurn()) {
+        reconciliationTurns++;
+        sendInput(
+          'PiWeb completion reconciliation. Inspect existing tasks ' + pending.join(', ') +
+          ' using manage_task Action=status. Do not rerun or relaunch any command. Wait for these existing tasks if still running. Report actual output, exit status or cancellation, then continue the original user request where appropriate. Do not promise a later reply.',
+        );
+      } else proc.stdin.end();
     };
     proc.stdin.on('error', (error) => {
       logger.warn({ error: error.message }, 'AGY input stream closed');
     });
     if (opts?.signal?.aborted) onAbort();
-    else proc.stdin.write(JSON.stringify({ event: 'user', message: { content: promptText } }) + '\n');
+    else sendInput(promptText);
 
     proc.stdout.on('data', (chunk: Buffer) => {
       lineBuf += chunk.toString('utf8');
@@ -1113,6 +1183,21 @@ async function runAgyAttempt(
         resolve({ ok: false, text: '', aborted: true });
         return;
       }
+      if (overTurnLimit) {
+        // Not "aborted": nobody asked for it, so the reply must say so. Not the
+        // SIGTERM wording either, which the queue answers by running the
+        // message again from the start.
+        let error =
+          `agy 這一輪已經跑到 PiWeb 的上限（AGY_TURN_LIMIT=${config.agyTurnLimit}），PiWeb 先停下了它。` +
+          '對話沒有遺失 —— 傳「continue」會從剛才的進度接著做。';
+        if (outstanding) {
+          error +=
+            `\n\n最後一個沒有回應的工具呼叫（已執行 ${humanizeDuration(Date.now() - outstanding.startedAt)}）：\n` +
+            outstanding.label;
+        }
+        resolve({ ok: false, text: '', error });
+        return;
+      }
 
       const text = convertLocalMediaLinks(
         (finalText ?? assistantText).trim(),
@@ -1120,26 +1205,36 @@ async function runAgyAttempt(
       );
       const stderrText = Buffer.concat(errChunks).toString('utf8').trim();
 
-      if (status === 'SUCCESS' || (code === 0 && text)) {
+      // A result from --print-timeout says SUCCESS too, but its text stops
+      // mid-work ("Now I'll rebuild…"): never deliver it as the answer.
+      // So does a turn agy ended early on an error, and its exit code is 0.
+      const endedEarly = finishedReason === 'error' || finishedReason === 'interrupted';
+      if (!cutOff && !endedEarly && (status === 'SUCCESS' || (code === 0 && text))) {
         resolve({ ok: true, text });
         return;
       }
 
       attempt.conversationId = seenConversationId;
       // A killed agy is the queue's to handle (it re-queues SIGTERM/SIGKILL).
-      if (!signal && !workerShuttingDown) attempt.failure = agyErrorText || stderrText;
+      // A turn stopped on a wedged tool call is not retried either, even when
+      // that window also saw a 503: the retry would start the call again.
+      if (!signal && !workerShuttingDown && !cutOff) attempt.failure = agyErrorText || stderrText;
       const elapsedMs = Date.now() - turnStartedAt;
-      let error = formatAgyError(
-        status === 'UNKNOWN' ? `exit ${code}` : status,
-        agyErrorText || stderrText || text,
-        {
-          elapsedMs,
-          printTimeoutMs,
-          signal,
-          exitCode: code,
-          isWorkerStopping: workerShuttingDown,
-        },
-      );
+      // Cut off by --print-timeout with a tool call wedged the whole window
+      // (the one case that is not kept going). A kill keeps formatAgyError's
+      // SIGTERM wording, which the queue re-runs.
+      const stoppedAtPrintTimeout = cutOff && !signal && !workerShuttingDown;
+      let error = stoppedAtPrintTimeout
+        ? `agy 這一輪在 ${config.agyPrintTimeout} 內沒有做完，PiWeb 停下了它` +
+          (outstanding ? '：一個工具呼叫跑了整段時間都沒有回應。' : '。') +
+          '對話沒有遺失 —— 傳「continue」會從剛才的進度接著做。'
+        : formatAgyError(status === 'UNKNOWN' ? `exit ${code}` : status, agyErrorText || stderrText || text, {
+            elapsedMs,
+            printTimeoutMs,
+            signal,
+            exitCode: code,
+            isWorkerStopping: workerShuttingDown,
+          });
       // The single most useful fact about a stalled turn is which call never
       // returned; without it the user is left guessing at a wall of tool rows.
       if (outstanding) {
