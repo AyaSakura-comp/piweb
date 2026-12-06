@@ -182,6 +182,79 @@ describe('viewport shell', () => {
     expect(log).toEqual(['--keyboard-shell-top=408px', '--keyboard-shell-height=436px', '+keyboard-shell']);
   });
 
+  it('lets go of a pin iOS leaves a little short while the box keeps focus (small keyboard dragged around)', () => {
+    const { win, viewport, doc, log } = setup();
+    const root = doc.documentElement;
+    // iPhone Duo turned sideways (867×669 Home Screen app), docked keyboard up.
+    win.innerHeight = 669;
+    root.clientHeight = 669;
+    viewport.height = 330;
+    viewport.offsetTop = 339;
+    viewport.dispatchEvent(new Event('resize'));
+    vi.advanceTimersByTime(300);
+    expect(log).toContain('--keyboard-shell-height=330px');
+    // The keyboard is shrunk to the small floating one and dragged around; the
+    // box keeps focus, and iOS then keeps reporting the viewport 116px short
+    // with nothing there (screenshot 2026-12-07).
+    log.length = 0;
+    viewport.height = 553;
+    viewport.offsetTop = 0;
+    viewport.dispatchEvent(new Event('resize'));
+    // At first it is followed like any keyboard move while typing...
+    expect(log).toContain('--keyboard-shell-height=553px');
+    vi.advanceTimersByTime(500);
+    viewport.dispatchEvent(new Event('scroll')); // the same reading again
+    vi.advanceTimersByTime(400);
+    expect(log.join()).not.toContain('leaving');
+    // ...but once it has held still for a second the shell eases back to rest.
+    vi.advanceTimersByTime(200);
+    expect(log).toContain('+keyboard-shell-leaving');
+    expect(log).toContain('--keyboard-shell-height=669px');
+    expect(log).toContain('--keyboard-shell-ease=320ms cubic-bezier(0.25, 0.4, 0, 1)');
+    vi.advanceTimersByTime(320);
+    expect(root.classList.remove).toHaveBeenCalledWith('keyboard-shell', 'keyboard-shell-leaving');
+    // The same short reading does not pin it again.
+    root.classList.add.mockClear();
+    viewport.dispatchEvent(new Event('resize'));
+    vi.advanceTimersByTime(3000);
+    expect(root.classList.add).not.toHaveBeenCalled();
+    // The keyboard docked again covers a keyboard's worth: pinned, and it stays pinned.
+    viewport.height = 330;
+    viewport.offsetTop = 339;
+    viewport.dispatchEvent(new Event('resize'));
+    expect(root.classList.add).toHaveBeenCalledWith('keyboard-shell');
+    root.classList.remove.mockClear();
+    vi.advanceTimersByTime(5000);
+    expect(root.classList.remove).not.toHaveBeenCalledWith('keyboard-shell', 'keyboard-shell-leaving');
+  });
+
+  it('follows a keyboard going down while typing through small covers without letting go early', () => {
+    const { viewport, doc, log } = setup();
+    const root = doc.documentElement;
+    viewport.height = 480;
+    viewport.offsetTop = 364;
+    viewport.dispatchEvent(new Event('resize'));
+    vi.advanceTimersByTime(300);
+    log.length = 0;
+    // Frame by frame, the last steps covering less than a keyboard.
+    for (const [height, offsetTop] of [[600, 244], [720, 124], [790, 54], [830, 14]]) {
+      viewport.height = height;
+      viewport.offsetTop = offsetTop;
+      viewport.dispatchEvent(new Event('resize'));
+      expect(log.slice(-3)).toEqual([`--keyboard-shell-top=${offsetTop}px`, `--keyboard-shell-height=${height}px`, '+keyboard-shell']);
+      vi.advanceTimersByTime(16);
+    }
+    viewport.height = 844;
+    viewport.offsetTop = 0;
+    viewport.dispatchEvent(new Event('resize'));
+    expect(root.classList.remove).toHaveBeenLastCalledWith('keyboard-shell', 'keyboard-shell-leaving');
+    expect(log.join()).not.toContain('easing');
+    // No stray settle check pins or eases anything afterwards.
+    log.length = 0;
+    vi.advanceTimersByTime(2000);
+    expect(log).toEqual([]);
+  });
+
   it('releases the pin when typing focus goes, even if iOS 26 leaves the viewport short', () => {
     const { viewport, doc } = setup();
     const root = doc.documentElement;

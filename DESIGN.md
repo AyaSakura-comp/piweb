@@ -285,6 +285,13 @@ shell is pinned to the visual viewport (`public/viewport-shell.js`,
   the iPhone turned sideways iOS reported a visual viewport a few dozen px tall
   instead; the shell then stops following and eases back to its resting place,
   so the screen never goes blank (iPhone recording 2026-11-28).
+- **A short viewport that holds still is not the keyboard.** A docked keyboard
+  covers at least 150px. A pin iOS keeps reporting less than that for a second,
+  box still focused, eases back to rest (320ms leave curve), and only a
+  keyboard-sized cover pins the shell again. After the small floating keyboard
+  had been dragged around, iOS reported the viewport ~116px short with nothing
+  there, and the pinned shell left a blank band under the composer (iPhone Duo
+  screenshot 2026-12-07, 「我的下方每過一陣子就會多一個空白」).
 - **Sheets and menus measure the layout viewport unless the keyboard is up.**
   `--sheet-max`, the autocomplete cap and the session row menu read the visual
   viewport only while `html.keyboard-shell` is set (`visibleHeight()` in

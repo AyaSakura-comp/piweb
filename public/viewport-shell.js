@@ -50,6 +50,18 @@
  * out (iPhone recording 2026-11-28, 「每次送出都會整個螢幕不見」). A viewport
  * reported smaller than the pin after typing focus left is therefore not the
  * keyboard: the shell stops following and eases back to its resting place.
+ *
+ * While the box keeps typing focus, the pin follows a viewport that shrinks
+ * (the candidate bar) and one that grows (the keyboard going down) down to the
+ * last px. But a docked keyboard always covers at least KEYBOARD_MIN_PX. After
+ * the small floating keyboard had been dragged around, iOS kept reporting the
+ * visual viewport ~116px short with no keyboard there, and the pinned shell
+ * left a blank band under the composer until the box lost focus (iPhone Duo
+ * screenshot 2026-12-07, 「我的下方每過一陣子就會多一個空白，特別是小鍵盤拉來拉去
+ * 之後會有」). WebKit misreports the viewport the same way for an iPad's floating
+ * bars (WebKit 247410). A pin covering less than KEYBOARD_MIN_PX that holds
+ * still for SETTLE_MS is therefore not a keyboard: the shell eases back to
+ * rest, and only a keyboard-sized cover pins it again.
  */
 
 /** A visual viewport this much shorter than the layout one is a keyboard. */
@@ -57,6 +69,13 @@ const KEYBOARD_MIN_PX = 150;
 
 /** How long the shell follows the viewport after typing focus leaves. */
 const BLUR_FOLLOW_MS = 650;
+
+/**
+ * How long a pin covering less than KEYBOARD_MIN_PX may hold still before it
+ * is let go. A keyboard going down passes such covers frame by frame, never
+ * resting on one.
+ */
+const SETTLE_MS = 1000;
 
 /**
  * A pin change this large in one step is a keyboard move iOS is still
@@ -93,6 +112,10 @@ export function bindViewportShell(win, doc, onViewportChange = () => {}) {
   let easeFrame = 0;
   let easeUntil = 0;
   let leaveTimer = 0;
+  // What iOS last reported, and since when, to tell a resting cover from a moving one.
+  let reading = '';
+  let readingSince = 0;
+  let settleTimer = 0;
 
   function cancelPending() {
     if (frame) win.cancelAnimationFrame(frame);
@@ -141,6 +164,12 @@ export function bindViewportShell(win, doc, onViewportChange = () => {}) {
     // Pinch zoom also shrinks visualViewport.height; it must not relayout the UI.
     if (Math.abs((viewport.scale ?? 1) - 1) > 0.01) return;
     const layoutHeight = Math.max(win.innerHeight || 0, root.clientHeight || 0);
+    const now = performance.now();
+    const read = `${Math.round(viewport.offsetTop || 0)}:${Math.round(viewport.height)}:${layoutHeight}`;
+    if (read !== reading) {
+      reading = read;
+      readingSince = now;
+    }
     const nowTyping = typingFocused(doc);
     if (typing && !nowTyping) typingLeftAt = performance.now();
     typing = nowTyping;
@@ -157,12 +186,27 @@ export function bindViewportShell(win, doc, onViewportChange = () => {}) {
       typingLeftAt = -Infinity;
       next = null;
     }
+    // Only a pin can cover this little (pinning takes KEYBOARD_MIN_PX).
+    let settledOut = false;
+    if (next && layoutHeight - viewport.height < KEYBOARD_MIN_PX) {
+      const still = now - readingSince;
+      if (still >= SETTLE_MS) {
+        // Resting this short is not a keyboard: go back to rest.
+        next = null;
+        settledOut = true;
+      } else {
+        // No event may follow a reading that stays put; look again once it has rested.
+        if (settleTimer) win.clearTimeout(settleTimer);
+        settleTimer = win.setTimeout(() => { settleTimer = 0; sample(); }, SETTLE_MS - still + 20);
+      }
+    }
     if (next?.top === pinned?.top && next?.height === pinned?.height) return;
     const rest = { top: 0, height: layoutHeight };
     const from = pinned || rest;
     const to = next || rest;
+    // Letting go of a resting pin is never in step with a keyboard, so it always eases.
     const jump =
-      Math.max(Math.abs(to.top - from.top), Math.abs(to.height - from.height)) >= JUMP_PX &&
+      (settledOut || Math.max(Math.abs(to.top - from.top), Math.abs(to.height - from.height)) >= JUMP_PX) &&
       !reducedMotion();
     pinned = next;
     if (next) {
@@ -220,6 +264,7 @@ export function bindViewportShell(win, doc, onViewportChange = () => {}) {
     cancelPending();
     if (easeFrame) win.cancelAnimationFrame(easeFrame);
     if (leaveTimer) win.clearTimeout(leaveTimer);
+    if (settleTimer) win.clearTimeout(settleTimer);
     for (const [target, type] of bindings) target.removeEventListener(type, refresh);
   };
 }
