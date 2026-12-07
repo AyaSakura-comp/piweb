@@ -39,6 +39,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- The Home Screen app on the iPhone Duo held sideways no longer keeps a blank band under the whole page. Every so often (after the small keyboard had been dragged around, or a turn to portrait and back) iOS laid the 669px-tall page out 588 tall. The app now remembers the tallest height it has had at each width and, laid out a status bar or so shorter with no keyboard up, makes the page that tall, which WebKit answers by giving the full height back; if it does not within 0.6 s the page goes back to its own height, so it never scrolls
 - An agy turn no longer ends mid-work after an hour. agy's 60-minute print window, run out while the turn was still working (or waiting out a Google 503), gave back its text so far — 「現在重新編譯 V2 並檢查…」 — and piweb delivered it as the reply, leaving the session silent. piweb now keeps the turn going through each window to its real answer; only a tool call stuck through a whole window ends it, with an error naming the call. A turn longer than `AGY_TURN_LIMIT` (6 h) ends with a reply saying so instead of stopping in silence
 - A place Google finds as a few branches (伊豆榮 in 上野: 本店, 梅川亭, 不忍亭) had no card on the full-screen map; it now has the likeliest one's. Its Tabelog part is searched by Google's name too when the map's name finds only other branches
 - A tall card on the full-screen place map is no longer left with its top under ✕ when the map opens: where it lay was measured while the map was still scaling in, so the map moved 8px short

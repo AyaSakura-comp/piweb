@@ -269,3 +269,127 @@ describe('viewport shell', () => {
     expect(onChange).toHaveBeenCalledTimes(1);
   });
 });
+
+/**
+ * iPhone Duo held sideways as a Home Screen app: 867×669, and every so often
+ * 867×588 with an ~81px blank band under the whole page (screenshots
+ * 2026-12-07). No focus unless a test says so.
+ */
+function setupHomeScreen({ height = 669, width = 867, saved = null as string | null, standalone = true } = {}) {
+  vi.useFakeTimers();
+  const stored = new Map<string, string>();
+  if (saved !== null) stored.set('piweb.pageHeights.v1', saved);
+  const localStorage = {
+    getItem: (k: string) => stored.get(k) ?? null,
+    setItem: vi.fn((k: string, v: string) => { stored.set(k, v); }),
+  };
+  const viewport = Object.assign(new EventTarget(), { height, offsetTop: 0, scale: 1 });
+  const win = Object.assign(new EventTarget(), {
+    innerWidth: width,
+    innerHeight: height,
+    scrollY: 0,
+    scrollTo: vi.fn(),
+    visualViewport: viewport,
+    navigator: { standalone },
+    localStorage,
+    requestAnimationFrame: (fn: () => void) => setTimeout(fn, 16),
+    cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+    setTimeout, clearTimeout,
+  });
+  const doc = Object.assign(new EventTarget(), {
+    visibilityState: 'visible',
+    activeElement: { tagName: 'BODY' } as any,
+    documentElement: {
+      clientHeight: height,
+      style: { setProperty: vi.fn(), removeProperty: vi.fn() },
+      classList: { add: vi.fn(), remove: vi.fn() },
+    },
+  });
+  const root = doc.documentElement;
+  // iOS lays the page out `h` tall at width `w` (a resize event follows).
+  const layOut = (h: number, w = win.innerWidth) => {
+    win.innerWidth = w;
+    win.innerHeight = h;
+    root.clientHeight = h;
+    viewport.height = h;
+    win.dispatchEvent(new Event('resize'));
+  };
+  const stretches = () => root.style.setProperty.mock.calls.filter(([k]: [string]) => k === 'min-height').map(([, v]: [string, string]) => v);
+  const unstretches = () => root.style.removeProperty.mock.calls.filter(([k]: [string]) => k === 'min-height').length;
+  const dispose = bindViewportShell(win, doc, () => {});
+  return { win, doc, root, viewport, localStorage, stored, layOut, stretches, unstretches, dispose };
+}
+
+describe('a page laid out a status bar short (Home Screen app)', () => {
+  it('stretches the page to the height it had at this width, and keeps it once iOS gives it back', () => {
+    const { layOut, stretches, unstretches, stored } = setupHomeScreen();
+    vi.advanceTimersByTime(1000);
+    expect(JSON.parse(stored.get('piweb.pageHeights.v1')!)).toEqual({ 867: 669 });
+    expect(stretches()).toEqual([]);
+    // The keyboard moved around, then iOS lays the page out 588 tall.
+    layOut(588);
+    expect(stretches()).toEqual(['669px']);
+    // Made screen-tall, the page gets its full viewport back.
+    layOut(669);
+    vi.advanceTimersByTime(5000);
+    expect(unstretches()).toBe(0);
+    expect(stretches()).toEqual(['669px']);
+  });
+
+  it('undoes a stretch that did not help, so the page never scrolls, and does not retry the same reading', () => {
+    const { win, layOut, stretches, unstretches } = setupHomeScreen({ height: 588, saved: '{"867":669}' });
+    // A launch already laid out short is stretched at once.
+    expect(stretches()).toEqual(['669px']);
+    win.scrollY = 40;
+    vi.advanceTimersByTime(700);
+    expect(unstretches()).toBe(1);
+    expect(win.scrollTo).toHaveBeenCalledWith(0, 0);
+    // Later events with the same reading change nothing.
+    layOut(588);
+    vi.advanceTimersByTime(2000);
+    expect(stretches()).toEqual(['669px']);
+    // After a full-height layout, a new short one is tried again.
+    layOut(669);
+    vi.advanceTimersByTime(1000);
+    layOut(588);
+    expect(stretches()).toEqual(['669px', '669px']);
+  });
+
+  it('lets go when the width changes (turned to portrait)', () => {
+    const { layOut, stretches, unstretches } = setupHomeScreen({ height: 588, saved: '{"867":669}' });
+    expect(stretches()).toEqual(['669px']);
+    layOut(951, 669);
+    expect(unstretches()).toBe(1);
+    vi.advanceTimersByTime(2000);
+    expect(stretches()).toEqual(['669px']);
+  });
+
+  it('leaves a browser tab, typing, a keyboard-sized gap and a small one alone', () => {
+    const tab = setupHomeScreen({ height: 588, saved: '{"867":669}', standalone: false });
+    vi.advanceTimersByTime(1000);
+    tab.layOut(588);
+    expect(tab.stretches()).toEqual([]);
+    tab.dispose();
+
+    const typing = setupHomeScreen({ saved: '{"867":669}' });
+    typing.doc.activeElement = { tagName: 'TEXTAREA', readOnly: false, disabled: false };
+    typing.layOut(588);
+    vi.advanceTimersByTime(1000);
+    expect(typing.stretches()).toEqual([]);
+    typing.dispose();
+
+    const sizes = setupHomeScreen({ saved: '{"867":669}' });
+    sizes.layOut(369); // 300px short: a window resize, not a status bar
+    sizes.layOut(649); // 20px short
+    vi.advanceTimersByTime(1000);
+    expect(sizes.stretches()).toEqual([]);
+  });
+
+  it('works without storage', () => {
+    const { win, layOut, stretches } = setupHomeScreen();
+    win.localStorage.setItem.mockImplementation(() => { throw new Error('QuotaExceededError'); });
+    layOut(700); // a taller height is still remembered for this launch
+    layOut(620);
+    expect(stretches()).toEqual(['700px']);
+  });
+});

@@ -1314,6 +1314,13 @@ keyboard; a finger scroll moves nothing.
   pan floats the composer at the top. The iOS 26 standalone short-viewport gap
   (WebKit 301108) is fixed by the `display-mode: standalone` `html` min-height
   rule in `app.css`, not by remeasuring, rotating, or a `display:none` remount.
+  Where that rule does not reach (the iPhone Duo held sideways, laid out 588
+  instead of 669 tall with an ~81px blank band under the whole page,
+  screenshots 2026-12-07), the Home Screen app remembers the tallest layout
+  height it has had at each width and, laid out 30–140px shorter with no
+  keyboard up, sets `html` min-height to it (`viewport-shell.js`). A stretch
+  iOS has not answered with the full height 600ms later is undone, so the page
+  never scrolls; a browser tab is never stretched.
 - **Dashboard keyboard: only the card moves, once.** The panes keep their places and
   the active card rises straight to 6px above the keyboard, never past it and back
   (its unlifted place comes from the layout, not its sliding rect). A card that clears
