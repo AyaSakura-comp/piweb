@@ -1134,8 +1134,8 @@ On viewports `>= 768px`, the **Dashboard** workspace (`public/session-dashboard.
 `public/session-dashboard.css`) tiles 1 to 12 concurrent sessions in a 2D split-tree
 grid (`horizontal`, `vertical`, or auto-balanced `grid` such as `2×2`, `3×2`, `3×3`,
 `4×3`) with independent live SSE streams and composers per pane. Only one composer is
-shown at a time: a card in its own row at the bottom of the pane last tapped, framed by
-a 1px `--accent` line so the pane in use is obvious (2px read as too heavy, 2026-12-09). A tap on another pane flies the card there in an
+shown at a time: a card in its own row at the bottom of the pane last tapped, framed in
+`--accent` so the pane in use is obvious. A tap on another pane flies the card there in an
 arc while both transcripts ease to their new height (the newest message rides up with
 the card); nothing ever scrolls behind it. On a touch screen that tap also opens the
 keyboard; a finger scroll moves nothing.

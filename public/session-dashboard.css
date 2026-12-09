@@ -675,15 +675,14 @@
 
   /* The pane holding the input wears a colored frame that fades over from the
      pane it left; typing in it adds a soft glow. Drawn above the content so
-     the header and card cannot cover it. A hairline, not 2px: 「邊框太粗」
-     (2026-12-09, iPhone Duo sideways, light theme). */
+     the header and card cannot cover it. */
   .dashboard-pane::after {
     content: '';
     position: absolute;
     inset: 0;
     z-index: 30;
     pointer-events: none;
-    border: 1px solid transparent;
+    border: 2px solid transparent;
     box-shadow: inset 0 0 0 0 transparent;
     transition:
       border-color 300ms ease,
