@@ -319,6 +319,8 @@ export function createVoiceIme({
   let target = null;
   let shown = { text: '', live: '', value: '' }; // what render() last wrote into target
   let starting = null;
+  let stopping = null;
+  let opId = 0; // monotonic toggle/reconfigure generation; cancels stale in-flight starts
   let service = null; // the session's last komorebi.backends: its recognizer and clean-up model
   let checkTimer = 0; // listening, waiting for the new session's first komorebi.backends
   let reconnecting = false; // listening, the SDK connecting again after a drop
@@ -327,6 +329,7 @@ export function createVoiceIme({
   let retried = false; // the tap after an error retried; the next one turns voice off
   let closeTimer = 0;
   let armed = false;
+  let disarmGesture = () => {};
   let heardAt = 0; // the last microphone chunk (its level), while listening
   let levels = [0, 0, 0]; // the last three, newest first, for the meter
   let stallTimer = 0;
@@ -871,6 +874,7 @@ export function createVoiceIme({
   async function ensureDictation() {
     if (dictation) return dictation;
     const { Dictation } = await loadSdk();
+    if (dictation) return dictation; // another start() finished loading while we awaited
     const options = dictationOptions(readVoiceSettings(storage));
     dictation = new Dictation({
       ...options,
@@ -922,34 +926,49 @@ export function createVoiceIme({
 
   async function start() {
     if (!on) return;
-    if (starting) return starting;
     clearTimeout(closeTimer);
-    starting = (async () => {
+    disarmGesture();
+    const op = ++opId;
+    const run = (async () => {
+      // Wait for any in-flight stop() (AudioContext.close) before opening the mic again.
+      if (stopping) await stopping.catch(() => {});
+      if (op !== opId || !on) return;
       retarget();
       const d = await ensureDictation();
+      if (op !== opId || !on) return;
       if (d.listening) return;
+      const options = dictationOptions(readVoiceSettings(storage));
+      d.model = options.model;
+      d.refine = options.refine;
       error = '';
       if (target) {
-        shown = { text: target.value, live: '', value: target.value };
-        d.setText(target.value);
+        const draft = typedText(target.value, d.live);
+        shown = { text: draft, live: d.live, value: draft + d.live };
+        d.setText(draft);
       }
       // Without the keyboard there is nothing to type into: drop it now.
       if (doc?.activeElement && composers.has(doc.activeElement)) doc.activeElement.blur();
       await d.start();
+      if (op !== opId || !on) {
+        await d.stop().catch(() => {});
+        return;
+      }
       retried = false;
       watchStall(d);
       awaitService();
     })()
       .catch((err) => {
+        if (op !== opId || !on) return; // cancelled by a newer toggle
         error = err?.message || '無法開始收音';
         armGesture();
       })
       .finally(() => {
-        starting = null;
+        if (starting === run) starting = null;
         sync();
       });
+    starting = run;
     sync(); // 語音輸入開啟中… while it connects and opens the microphone
-    return starting;
+    return run;
   }
 
   /** Not 說話即可輸入… before a new session has said its services are up. */
@@ -962,17 +981,38 @@ export function createVoiceIme({
   }
 
   async function stop() {
-    const d = dictation;
+    const op = ++opId;
+    clearTimeout(closeTimer);
+    clearInterval(stallTimer);
+    clearTimeout(checkTimer);
+    checkTimer = 0;
+    disarmGesture();
     reconnecting = false;
-    if (!d) return;
-    await d.stop().catch(() => {});
+    reviving = false;
+    const d = dictation;
+    if (!d) {
+      sync();
+      return;
+    }
+    const run = d
+      .stop()
+      .catch(() => {})
+      .finally(() => {
+        if (stopping === run) stopping = null;
+      });
+    stopping = run;
+    await run;
+    if (op !== opId || on) return; // turned back on while stop() was finishing
     sync();
-    // Let the last sentence land, then close the connection.
+    // Let the last sentence land, then close the idle WebSocket while keeping the single
+    // Dictation/Mic instance alive. Discarding Dictation without releasing its held MediaStream
+    // left an orphaned live track for 5 minutes and caused iOS/macOS Safari to deliver all-zero
+    // PCM on the next getUserMedia() call (seen 8/8 times in komorebi-capture, e.g. 2026-12-11).
     clearTimeout(closeTimer);
     closeTimer = setTimeout(() => {
       if (on || dictation !== d) return;
-      d.close();
-      dictation = null;
+      if (typeof d.disconnect === 'function') d.disconnect();
+      else d.close();
       service = null;
     }, IDLE_CLOSE_MS);
   }
@@ -1021,13 +1061,14 @@ export function createVoiceIme({
     armed = true;
     const go = (event) => {
       if (event.target?.closest?.('.voice-ime-btn')) return; // the button decides itself
-      disarm();
+      disarmGesture();
       void start();
     };
-    const disarm = () => {
+    disarmGesture = () => {
       armed = false;
       doc.removeEventListener('pointerdown', go, true);
       doc.removeEventListener('keydown', go, true);
+      disarmGesture = () => {};
     };
     doc.addEventListener('pointerdown', go, true);
     doc.addEventListener('keydown', go, true);
@@ -1213,11 +1254,23 @@ export function createVoiceIme({
       if (!d) return;
       const options = dictationOptions(readVoiceSettings(storage));
       if (d.voice.url !== options.url) {
+        const op = ++opId;
         dictation = null;
         service = null;
         reconnecting = false;
-        void d.stop().finally(() => d.close());
-        if (on) void start();
+        const run = d
+          .stop()
+          .catch(() => {})
+          .finally(() => {
+            d.close();
+            if (stopping === run) stopping = null;
+          });
+        stopping = run;
+        if (on) {
+          void run.then(() => {
+            if (op === opId && on) void start();
+          });
+        }
         return;
       }
       if (d.model !== options.model) {

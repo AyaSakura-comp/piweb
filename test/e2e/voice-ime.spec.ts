@@ -1262,3 +1262,60 @@ test.describe('Dashboard', () => {
     expect(await color()).not.toBe('rgba(0, 0, 0, 0)');
   });
 });
+
+test('repeated on/off toggling and reopening after idle close keep one microphone stream and keep transcribing', async ({
+  page,
+}) => {
+  // 2026-12-11: toggling off/on past IDLE_CLOSE_MS discarded Dictation without releasing
+  // Mic's held MediaStream, so the next getUserMedia() overlapped an orphaned live track
+  // and Safari delivered all-zero PCM; rapid on/off also raced start() against stop().
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const server = await fakeKomorebi(page, ['第一句。', '第二句。']);
+  await mockApi(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('piweb.mode', 'sessions');
+    (window as any).__micAsks = 0;
+    const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = (constraints) => {
+      (window as any).__micAsks += 1;
+      return original(constraints);
+    };
+  });
+  await page.goto('/');
+  await expect(page.locator('#session-name')).toHaveText('Voice');
+
+  const input = page.locator('#input');
+  const composer = page.locator('#composer');
+  const mic = composer.locator('.voice-ime-btn');
+
+  // First session hears speech.
+  await mic.click();
+  await expect(input).toHaveValue('第一句。', { timeout: 6000 });
+  expect(await page.evaluate(() => (window as any).__micAsks)).toBe(1);
+
+  // Rapid OFF -> ON -> OFF -> ON -> OFF -> ON (races in-flight stop/start).
+  for (let i = 0; i < 6; i++) {
+    await mic.click();
+    await page.waitForTimeout(30);
+  }
+  await expect(mic).toHaveAttribute('aria-pressed', 'true');
+  await expect(composer).toHaveClass(/voice-listening/, { timeout: 6000 });
+  await expect(mic).not.toHaveClass(/voice-error/);
+  server.allowed = 2;
+  await expect(input).toHaveValue('第一句。第二句。', { timeout: 8000 });
+  expect(await page.evaluate(() => (window as any).__micAsks)).toBe(1);
+
+  // Turn OFF, wait past IDLE_CLOSE_MS (8 s) so the idle WebSocket disconnects, then turn ON again.
+  await mic.click();
+  await expect(mic).toHaveAttribute('aria-pressed', 'false');
+  await expect(composer).not.toHaveClass(/voice-listening/);
+  await page.waitForTimeout(8500);
+  await mic.click();
+  await expect(composer).toHaveClass(/voice-listening/, { timeout: 6000 });
+  expect(server.sockets).toBe(2); // idle socket closed, new socket opened cleanly
+  expect(await page.evaluate(() => (window as any).__micAsks)).toBe(1); // single held stream reused, zero overlap
+  // The fake server starts its sentence list over on a new socket; it must append into the existing draft.
+  await expect(input).toHaveValue('第一句。第二句。第一句。', { timeout: 8000 });
+  expect(errors).toEqual([]);
+});
