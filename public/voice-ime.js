@@ -85,11 +85,80 @@ export const DEFAULT_VOICE_SETTINGS = Object.freeze({
   // (getUserMedia). On an iPhone they record like a phone call; off, the mic
   // records as is and Komorebi's own denoiser does the cleaning.
   callAudio: true,
-  // Empty: Komorebi's own LFM3-VL-2B on the CPU cleans the draft up.
+  // Clean-up model choice: a Komorebi server backend id (e.g. 'cpu-lfm', 'qwen4-35b',
+  // 'cpu-e2b', 'npu-lfm', 'npu-e2b', 'gpu'), 'openai' (custom OpenAI-compatible API),
+  // or 'anthropic' (Claude API).
+  refineBackend: 'cpu-lfm',
   refineUrl: '',
   refineModel: '',
   refineKey: '',
 });
+
+const REFINE_BACKEND_LABELS = Object.freeze({
+  'cpu-lfm': 'LFM3 2B（CPU，預設）',
+  'qwen4-35b': 'Qwen4 35B（GPU）',
+  'npu-lfm': 'LFM3 2B（NPU）',
+  'cpu-e2b': 'Gemma 4 E2B（CPU）',
+  'npu-e2b': 'Gemma 4 E2B（NPU）',
+  gpu: 'Gemma 4 E2B（GPU）',
+});
+
+const FALLBACK_HOST_BACKENDS = Object.freeze([
+  { id: 'cpu-lfm', model: 'lfm3-vl-2b-cpu' },
+  { id: 'qwen4-35b', model: 'qwen4-35b-a3b' },
+  { id: 'cpu-e2b', model: 'gemma-4-e2b-cpu' },
+  { id: 'npu-lfm', model: 'lfm3-vl-2b-npu' },
+  { id: 'npu-e2b', model: 'gemma-4-e2b-int8-npu' },
+  { id: 'gpu', model: 'gemma-4-e2b-qat-q4-mtp' },
+]);
+
+/** Convert a Komorebi WebSocket endpoint (wss://host/v1/realtime) to its GET /v1/models URL. */
+export function komorebiModelsUrl(wsUrl = DEFAULT_VOICE_SETTINGS.url) {
+  try {
+    const parsed = new URL(wsUrl || DEFAULT_VOICE_SETTINGS.url);
+    parsed.protocol = parsed.protocol === 'wss:' ? 'https:' : parsed.protocol === 'ws:' ? 'http:' : parsed.protocol;
+    parsed.pathname = '/v1/models';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Dropdown options for Settings → 語音輸入 → 整理模型. Deduplicates Komorebi's short
+ * aliases (`npu`/`cpu` when `npu-e2b`/`cpu-e2b` exist), puts the default `cpu-lfm` first,
+ * keeps any custom server-side backends from KOMOREBI_REFINE_CONFIG, and appends external APIs.
+ */
+export function refineBackendOptions(serverBackends = null) {
+  const list = Array.isArray(serverBackends) && serverBackends.length ? serverBackends : FALLBACK_HOST_BACKENDS;
+  const ids = new Set(list.map((item) => item?.id).filter((id) => typeof id === 'string' && id));
+  const seen = new Set();
+  const host = [];
+  for (const item of list) {
+    const id = item?.id;
+    if (typeof id !== 'string' || !id || seen.has(id)) continue;
+    if (id === 'npu' && ids.has('npu-e2b')) continue;
+    if (id === 'cpu' && ids.has('cpu-e2b')) continue;
+    seen.add(id);
+    const label = REFINE_BACKEND_LABELS[id] || (item.model ? `${id}（${item.model}）` : id);
+    host.push({ value: id, label, group: 'host' });
+  }
+  // Keep cpu-lfm first, then server-configured models (e.g. qwen4-35b), then the rest.
+  const rank = (id) => {
+    if (id === 'cpu-lfm') return 0;
+    if (id === 'qwen4-35b') return 1;
+    if (!(id in REFINE_BACKEND_LABELS)) return 2;
+    return 3;
+  };
+  host.sort((a, b) => rank(a.value) - rank(b.value));
+  return [
+    ...host,
+    { value: 'openai', label: '自訂 OpenAI 相容 API…', group: 'external' },
+    { value: 'anthropic', label: 'Anthropic API（Claude）…', group: 'external' },
+  ];
+}
 
 const MIC_ICON =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>';
@@ -105,6 +174,9 @@ export function readVoiceSettings(storage = globalThis.localStorage) {
         if (typeof saved[key] === 'boolean') settings[key] = saved[key];
       } else if (typeof saved[key] === 'string') settings[key] = saved[key].trim();
     }
+    // Migrate browsers that saved a custom OpenAI URL before refineBackend existed.
+    if (!saved?.refineBackend && settings.refineUrl) settings.refineBackend = 'openai';
+    if (!settings.refineBackend) settings.refineBackend = DEFAULT_VOICE_SETTINGS.refineBackend;
     return settings;
   } catch {
     return { ...DEFAULT_VOICE_SETTINGS };
@@ -122,31 +194,61 @@ export function saveVoiceSettings(settings, storage = globalThis.localStorage) {
 /**
  * The Dictation model and refine options for these settings. Both live partials and
  * finished sentences are recognized by Cohere Transcribe 2 (2B Q5_K via transcribe2.cpp
- * on pure CPU, 0 VRAM; `komorebi-transcribe2*`). Komorebi's default clean-up is
- * LFM3-VL-2B on the CPU (`cpu-lfm`).
+ * on pure CPU, 0 VRAM; `komorebi-transcribe2*`). The clean-up model can be any Komorebi
+ * server backend (default `cpu-lfm`, e.g. `qwen4-35b`, `cpu-e2b`, `npu-lfm`, `npu-e2b`,
+ * `gpu`), a custom OpenAI-compatible API, or Anthropic's Claude API.
  */
 export function dictationOptions(settings) {
   const url = settings.url || DEFAULT_VOICE_SETTINGS.url;
   const processing = settings.callAudio !== false;
+  const backend = settings.refineBackend || (settings.refineUrl ? 'openai' : DEFAULT_VOICE_SETTINGS.refineBackend);
   if (settings.tidy === false) {
     return {
       url,
       processing,
-      model: settings.refineUrl ? 'komorebi-transcribe2' : 'komorebi-transcribe2-cpu-lfm',
+      model: backend === 'cpu-lfm' ? 'komorebi-transcribe2-cpu-lfm' : 'komorebi-transcribe2',
       refine: false,
     };
   }
-  if (!settings.refineUrl) return { url, processing, model: 'komorebi-transcribe2-cpu-lfm', refine: 'cpu-lfm' };
+  if (backend === 'openai') {
+    const baseUrl =
+      settings.refineUrl || (settings.refineModel && settings.refineKey ? 'https://api.openai.com/v1' : '');
+    if (baseUrl) {
+      return {
+        url,
+        processing,
+        model: 'komorebi-transcribe2',
+        refine: {
+          provider: 'openai',
+          base_url: baseUrl,
+          model: settings.refineModel || 'default',
+          ...(settings.refineKey ? { api_key: settings.refineKey } : {}),
+        },
+      };
+    }
+    return { url, processing, model: 'komorebi-transcribe2-cpu-lfm', refine: 'cpu-lfm' };
+  }
+  if (backend === 'anthropic') {
+    if (settings.refineModel && settings.refineKey) {
+      return {
+        url,
+        processing,
+        model: 'komorebi-transcribe2',
+        refine: {
+          provider: 'anthropic',
+          ...(settings.refineUrl ? { base_url: settings.refineUrl } : {}),
+          model: settings.refineModel,
+          api_key: settings.refineKey,
+        },
+      };
+    }
+    return { url, processing, model: 'komorebi-transcribe2-cpu-lfm', refine: 'cpu-lfm' };
+  }
   return {
     url,
     processing,
-    model: 'komorebi-transcribe2',
-    refine: {
-      provider: 'openai',
-      base_url: settings.refineUrl,
-      model: settings.refineModel || 'default',
-      ...(settings.refineKey ? { api_key: settings.refineKey } : {}),
-    },
+    model: backend === 'cpu-lfm' ? 'komorebi-transcribe2-cpu-lfm' : 'komorebi-transcribe2',
+    refine: backend,
   };
 }
 

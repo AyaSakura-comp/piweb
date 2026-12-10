@@ -209,8 +209,8 @@ The recognizer is not a setting: both live partials and finished sentences are r
 | 語音伺服器 | `wss://komorebi.crayfish-monitor.ts.net/v1/realtime` | the Komorebi realtime endpoint |
 | 整理草稿 (switch) | on | off = the SDK's `refine: false` (the Komorebi IME page's 整理全文 switch): sentences go in as heard, nothing is rewritten, fastest and unaffected by a busy host; the clean-up API fields grey out. `setRefine` applies it from the next sentence |
 | 通話模式收音 (switch) | on | the SDK's `processing`: the browser's echo cancellation, noise suppression and auto gain (`getUserMedia`). On an iPhone that is the voice processing used for calls; off records the microphone as is and leaves the cleaning to Komorebi's DeepFilterNet 3. A change reopens the microphone |
-| 整理草稿用的 API URL | empty | empty = Komorebi's **LFM3-VL-2B on the CPU** (`model: komorebi-transcribe2-cpu-lfm`, `refine: 'cpu-lfm'`); a URL = any OpenAI-compatible API (`model: komorebi-transcribe2`, `refine: {provider: 'openai', base_url, model, api_key}`) |
-| 模型 / API key | — | shown only with a custom URL |
+| 整理模型 (select) | `LFM3 2B（CPU，預設）` | lists Komorebi's `GET /v1/models` `refine_backends` (default `cpu-lfm`, plus host models such as `qwen4-35b`, `cpu-e2b`, `npu-lfm`, `npu-e2b`, `gpu`, or any `KOMOREBI_REFINE_CONFIG` backend) as well as external **OpenAI 相容 API** and **Anthropic API（Claude）**. Selecting a host backend sends `{model: 'komorebi-transcribe2', refine: '<id>'}`; selecting `openai` or `anthropic` reveals the API URL / 模型 / API key fields |
+| API URL / 模型 / API key | — | shown only when `整理模型` is set to external OpenAI-compatible or Anthropic API |
 
 A change applies at once: a new server reconnects, a new clean-up model applies
 from the next sentence (`setRefine`). Komorebi accepts only public `https`

@@ -945,8 +945,22 @@ test('a finger on 刪除 / 取消 acts even when the browser withholds the click
   await expect(actions).toBeHidden();
 });
 
-test('Settings sets the clean-up API, applied to the next sentence', async ({ page }) => {
+test('Settings lets the user choose a host clean-up model or external API, applied to the next sentence', async ({
+  page,
+}) => {
   const server = await fakeKomorebi(page, ['一句話。']);
+  await page.route('https://komorebi.crayfish-monitor.ts.net/v1/models', (route) =>
+    route.fulfill({
+      json: {
+        refine_backends: [
+          { id: 'cpu-lfm', model: 'lfm3-vl-2b-cpu' },
+          { id: 'qwen4-35b', model: 'qwen4-35b-a3b' },
+          { id: 'cpu-e2b', model: 'gemma-4-e2b-cpu' },
+          { id: 'custom-local', model: 'my-local-model' },
+        ],
+      },
+    }),
+  );
   await mockApi(page);
   await page.addInitScript(() => localStorage.setItem('piweb.mode', 'sessions'));
   await page.goto('/');
@@ -955,10 +969,23 @@ test('Settings sets the clean-up API, applied to the next sentence', async ({ pa
   await expect.poll(() => server.sessions.length).toBeGreaterThan(0);
 
   await page.evaluate(() => (document.getElementById('settings-dialog') as HTMLDialogElement).showModal());
+  const backend = page.locator('#voice-refine-backend');
+  await expect(backend).toHaveValue('cpu-lfm');
+  await expect(page.locator('#voice-refine-url-row')).toBeHidden();
   await expect(page.locator('#voice-refine-model-row')).toBeHidden();
+
+  // Pick another Komorebi host backend (including dynamically fetched ones from /v1/models).
+  await expect(backend.locator('option[value="custom-local"]')).toHaveCount(1);
+  await backend.selectOption('qwen4-35b');
+  await expect.poll(() => server.sessions.at(-1)?.komorebi?.refine).toBe('qwen4-35b');
+  await expect(page.locator('#voice-refine-url-row')).toBeHidden();
+
+  // Switch to a custom OpenAI-compatible API.
+  await backend.selectOption('openai');
+  await expect(page.locator('#voice-refine-url-row')).toBeVisible();
+  await expect(page.locator('#voice-refine-model-row')).toBeVisible();
   const url = page.locator('#voice-refine-url');
   await url.fill('https://api.example.test/v1');
-  await expect(page.locator('#voice-refine-model-row')).toBeVisible();
   await url.blur();
   await page.locator('#voice-refine-model').fill('tidy-model');
   await page.locator('#voice-refine-model').blur();
@@ -967,15 +994,16 @@ test('Settings sets the clean-up API, applied to the next sentence', async ({ pa
     .toEqual({ provider: 'openai', base_url: 'https://api.example.test/v1', model: 'tidy-model' });
   expect(
     await page.evaluate(() => JSON.parse(localStorage.getItem('piweb.voiceIme.settings') || '{}')),
-  ).toMatchObject({ refineUrl: 'https://api.example.test/v1', refineModel: 'tidy-model' });
+  ).toMatchObject({ refineBackend: 'openai', refineUrl: 'https://api.example.test/v1', refineModel: 'tidy-model' });
   await page.screenshot({ path: test.info().outputPath('voice-settings.png') });
 
-  // 整理草稿 off: the SDK's refine: false, the API fields greyed; on again: the API.
+  // 整理草稿 off: the SDK's refine: false, the selector and API fields greyed; on again: the API.
   const tidy = page.locator('#btn-voice-tidy');
   await expect(tidy).toHaveAttribute('aria-checked', 'true');
   await tidy.click();
   await expect(tidy).toHaveAttribute('aria-checked', 'false');
   await expect.poll(() => server.sessions.at(-1)?.komorebi?.refine).toBe(false);
+  await expect(backend).toBeDisabled();
   await expect(url).toBeDisabled();
   await page.waitForTimeout(400); // the switch's own transition
   await page.screenshot({ path: test.info().outputPath('voice-settings-tidy-off.png') });
@@ -983,6 +1011,7 @@ test('Settings sets the clean-up API, applied to the next sentence', async ({ pa
     await page.evaluate(() => JSON.parse(localStorage.getItem('piweb.voiceIme.settings') || '{}').tidy),
   ).toBe(false);
   await tidy.click();
+  await expect(backend).toBeEnabled();
   await expect(url).toBeEnabled();
   await expect
     .poll(() => server.sessions.at(-1)?.komorebi?.refine)

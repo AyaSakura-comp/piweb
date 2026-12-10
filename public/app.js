@@ -34,7 +34,13 @@ import { createPromptPin } from './prompt-pin.js';
 import { parseUsageReport, renderUsageReport } from './usage-report.js';
 import { createSessionFullscreen } from './session-fullscreen.js';
 import { createHotKeywords } from './hot-keywords.js';
-import { createVoiceIme, readVoiceSettings, saveVoiceSettings } from './voice-ime.js?v=voice-transcribe2-2';
+import {
+  createVoiceIme,
+  komorebiModelsUrl,
+  readVoiceSettings,
+  refineBackendOptions,
+  saveVoiceSettings,
+} from './voice-ime.js?v=voice-transcribe2-3';
 import { createSessionDashboard } from './session-dashboard.js?v=host-strip-1';
 import { bindCodeCopy } from './message-copy.js';
 import { bindCustomSelection, quotePreview, selectedTranscriptText } from './text-selection.js';
@@ -4186,16 +4192,63 @@ voiceIme.resume();
 {
   const fields = {
     url: $('voice-url'),
+    refineBackend: $('voice-refine-backend'),
     refineUrl: $('voice-refine-url'),
     refineModel: $('voice-refine-model'),
     refineKey: $('voice-refine-key'),
   };
   const saved = readVoiceSettings();
-  for (const [key, field] of Object.entries(fields)) field.value = saved[key];
   let tidy = saved.tidy;
   let callAudio = saved.callAudio;
   const tidyToggle = $('btn-voice-tidy');
   const callAudioToggle = $('btn-voice-call-audio');
+
+  const populateRefineBackends = (serverBackends = null) => {
+    const selected = fields.refineBackend.value || saved.refineBackend || 'cpu-lfm';
+    const options = refineBackendOptions(serverBackends);
+    const known = new Set(options.map((opt) => opt.value));
+    if (selected && !known.has(selected)) {
+      options.unshift({ value: selected, label: selected, group: 'host' });
+    }
+    const hostGroup = document.createElement('optgroup');
+    hostGroup.label = 'Komorebi 主機模型';
+    const extGroup = document.createElement('optgroup');
+    extGroup.label = '外部 API';
+    for (const opt of options) {
+      const el = document.createElement('option');
+      el.value = opt.value;
+      el.textContent = opt.label;
+      (opt.group === 'external' ? extGroup : hostGroup).append(el);
+    }
+    fields.refineBackend.replaceChildren(hostGroup, extGroup);
+    fields.refineBackend.value = selected;
+  };
+  populateRefineBackends();
+  for (const [key, field] of Object.entries(fields)) {
+    if (key !== 'refineBackend') field.value = saved[key];
+  }
+  fields.refineBackend.value = saved.refineBackend;
+
+  let lastModelsUrl = '';
+  const refreshRefineBackends = async () => {
+    const modelsUrl = komorebiModelsUrl(fields.url.value.trim() || fields.url.placeholder);
+    if (!modelsUrl || modelsUrl === lastModelsUrl) return;
+    lastModelsUrl = modelsUrl;
+    try {
+      const res = await fetch(modelsUrl, { mode: 'cors' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data?.refine_backends)) populateRefineBackends(data.refine_backends);
+    } catch {
+      // Offline or unreachable: keep the fallback choices.
+    }
+  };
+  void refreshRefineBackends();
+  $('btn-settings')?.addEventListener('click', () => {
+    lastModelsUrl = '';
+    void refreshRefineBackends();
+  });
+
   const renderCallAudio = () => {
     callAudioToggle.setAttribute('aria-checked', String(callAudio));
     callAudioToggle.setAttribute('aria-label', `通話模式收音，${callAudio ? '開啟' : '關閉'}`);
@@ -4205,8 +4258,8 @@ voiceIme.resume();
     tidyToggle.setAttribute('aria-checked', String(tidy));
     tidyToggle.setAttribute('aria-label', `整理草稿，${tidy ? '開啟' : '關閉'}`);
     tidyToggle.querySelector('.settings-toggle').dataset.state = tidy ? 'on' : 'off';
-    // The clean-up API only matters while the clean-up is on.
-    for (const key of ['refineUrl', 'refineModel', 'refineKey']) {
+    // The clean-up model & API only matter while the clean-up is on.
+    for (const key of ['refineBackend', 'refineUrl', 'refineModel', 'refineKey']) {
       fields[key].disabled = !tidy;
       fields[key].closest('.settings-field').classList.toggle('is-off', !tidy);
     }
@@ -4214,12 +4267,24 @@ voiceIme.resume();
   // The default server shows as the placeholder, not as a value to edit.
   if (fields.url.value === fields.url.placeholder) fields.url.value = '';
   const showRefineFields = () => {
-    const custom = Boolean(fields.refineUrl.value.trim());
-    $('voice-refine-model-row').hidden = !custom;
-    $('voice-refine-key-row').hidden = !custom;
+    const backend = fields.refineBackend.value;
+    const isOpenAI = backend === 'openai';
+    const isAnthropic = backend === 'anthropic';
+    const external = isOpenAI || isAnthropic;
+    $('voice-refine-url-row').hidden = !external;
+    $('voice-refine-model-row').hidden = !external;
+    $('voice-refine-key-row').hidden = !external;
+    if (isAnthropic) {
+      fields.refineUrl.placeholder = '留空：https://api.anthropic.com';
+      fields.refineModel.placeholder = '例如 claude-haiku-4-5';
+      fields.refineKey.placeholder = '必填（Anthropic API key）';
+    } else {
+      fields.refineUrl.placeholder = 'https://api.openai.com/v1';
+      fields.refineModel.placeholder = '例如 gpt-4.1-mini';
+      fields.refineKey.placeholder = '不需要就留空';
+    }
   };
   showRefineFields();
-  fields.refineUrl.addEventListener('input', showRefineFields);
   const save = () => {
     const next = Object.fromEntries(
       Object.entries(fields).map(([key, f]) => [key, f.value.trim()]),
@@ -4228,7 +4293,18 @@ voiceIme.resume();
     saveVoiceSettings({ ...next, tidy, callAudio });
     voiceIme.reconfigure();
   };
-  for (const field of Object.values(fields)) field.addEventListener('change', save);
+  fields.refineBackend.addEventListener('change', () => {
+    showRefineFields();
+    save();
+  });
+  fields.url.addEventListener('change', () => {
+    lastModelsUrl = '';
+    void refreshRefineBackends();
+    save();
+  });
+  for (const key of ['refineUrl', 'refineModel', 'refineKey']) {
+    fields[key].addEventListener('change', save);
+  }
   // On or off applies from the next sentence (the SDK's setRefine).
   tidyToggle.addEventListener('click', () => {
     tidy = !tidy;

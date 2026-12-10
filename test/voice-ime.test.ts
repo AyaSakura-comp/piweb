@@ -5,9 +5,11 @@ import {
   dictationOptions,
   freshRanges,
   glowLevel,
+  komorebiModelsUrl,
   meterBars,
   mergeOutsideEdit,
   readVoiceSettings,
+  refineBackendOptions,
   saveVoiceSettings,
   typedText,
   voiceStatus,
@@ -33,13 +35,14 @@ describe('voice input settings', () => {
     });
   });
 
-  it('a clean-up API URL becomes an OpenAI-compatible refine endpoint', () => {
+  it('a clean-up API URL becomes an OpenAI-compatible refine endpoint (including legacy settings)', () => {
     const storage = memoryStorage();
     saveVoiceSettings(
       { url: 'wss://voice.example/v1/realtime', refineUrl: ' https://api.example/v1 ', refineModel: 'tidy', refineKey: 'k' },
       storage,
     );
     const settings = readVoiceSettings(storage);
+    expect(settings.refineBackend).toBe('openai');
     expect(settings.refineUrl).toBe('https://api.example/v1');
     expect(dictationOptions(settings)).toEqual({
       url: 'wss://voice.example/v1/realtime',
@@ -47,6 +50,58 @@ describe('voice input settings', () => {
       model: 'komorebi-transcribe2',
       refine: { provider: 'openai', base_url: 'https://api.example/v1', model: 'tidy', api_key: 'k' },
     });
+  });
+
+  it('lets the user choose another Komorebi host backend or Anthropic (Claude) API', () => {
+    const storage = memoryStorage();
+    saveVoiceSettings({ ...DEFAULT_VOICE_SETTINGS, refineBackend: 'qwen4-35b' }, storage);
+    expect(dictationOptions(readVoiceSettings(storage))).toEqual({
+      url: DEFAULT_VOICE_SETTINGS.url,
+      processing: true,
+      model: 'komorebi-transcribe2',
+      refine: 'qwen4-35b',
+    });
+
+    saveVoiceSettings(
+      {
+        ...DEFAULT_VOICE_SETTINGS,
+        refineBackend: 'anthropic',
+        refineModel: 'claude-haiku-4-5',
+        refineKey: 'sk-ant-test',
+      },
+      storage,
+    );
+    expect(dictationOptions(readVoiceSettings(storage))).toEqual({
+      url: DEFAULT_VOICE_SETTINGS.url,
+      processing: true,
+      model: 'komorebi-transcribe2',
+      refine: { provider: 'anthropic', model: 'claude-haiku-4-5', api_key: 'sk-ant-test' },
+    });
+
+    // Incomplete external config keeps server default until model & key are filled.
+    expect(
+      dictationOptions({ ...DEFAULT_VOICE_SETTINGS, refineBackend: 'anthropic', refineModel: 'claude-haiku-4-5' }),
+    ).toMatchObject({ refine: 'cpu-lfm' });
+  });
+
+  it('builds /v1/models URL and deduplicates host refine_backends while keeping custom ones', () => {
+    expect(komorebiModelsUrl('wss://komorebi.example/v1/realtime')).toBe('https://komorebi.example/v1/models');
+    expect(komorebiModelsUrl('ws://127.0.0.1:8040/v1/realtime')).toBe('http://127.0.0.1:8040/v1/models');
+    const opts = refineBackendOptions([
+      { id: 'npu', model: 'gemma-4-e2b-int8-npu' },
+      { id: 'npu-e2b', model: 'gemma-4-e2b-int8-npu' },
+      { id: 'cpu', model: 'gemma-4-e2b-cpu' },
+      { id: 'cpu-e2b', model: 'gemma-4-e2b-cpu' },
+      { id: 'cpu-lfm', model: 'lfm3-vl-2b-cpu' },
+      { id: 'qwen4-35b', model: 'qwen4-35b-a3b' },
+      { id: 'my-claude', model: 'claude-sonnet' },
+    ]);
+    const values = opts.map((o) => o.value);
+    expect(values).not.toContain('npu');
+    expect(values).not.toContain('cpu');
+    expect(values.slice(0, 3)).toEqual(['cpu-lfm', 'qwen4-35b', 'my-claude']);
+    expect(values.slice(-2)).toEqual(['openai', 'anthropic']);
+    expect(opts.find((o) => o.value === 'my-claude')?.label).toBe('my-claude（claude-sonnet）');
   });
 
   it('with the clean-up off, sentences go in as heard (refine: false)', () => {
@@ -57,7 +112,7 @@ describe('voice input settings', () => {
     expect(dictationOptions(settings)).toMatchObject({ model: 'komorebi-transcribe2-cpu-lfm', refine: false });
     // Off wins over a custom clean-up API too; on by default.
     expect(
-      dictationOptions({ ...settings, refineUrl: 'https://api.example/v1' }).refine,
+      dictationOptions({ ...settings, refineBackend: 'openai', refineUrl: 'https://api.example/v1' }).refine,
     ).toBe(false);
     expect(readVoiceSettings(memoryStorage()).tidy).toBe(true);
     expect(readVoiceSettings(memoryStorage({ 'piweb.voiceIme.settings': '{"tidy":"no"}' })).tidy).toBe(true);
@@ -75,7 +130,8 @@ describe('voice input settings', () => {
 
   it('leaves the key out when there is none and survives broken storage', () => {
     expect(
-      dictationOptions({ ...DEFAULT_VOICE_SETTINGS, refineUrl: 'https://api.example/v1' }).refine,
+      dictationOptions({ ...DEFAULT_VOICE_SETTINGS, refineBackend: 'openai', refineUrl: 'https://api.example/v1' })
+        .refine,
     ).toEqual({ provider: 'openai', base_url: 'https://api.example/v1', model: 'default' });
     expect(readVoiceSettings(memoryStorage({ 'piweb.voiceIme.settings': '{' }))).toEqual(
       DEFAULT_VOICE_SETTINGS,
