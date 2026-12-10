@@ -1252,14 +1252,14 @@
   }
 
   /* Draggable Splitters between groups & panes (Horizontal + Vertical)
-     Keep visual bar slim (10px) while expanding the invisible finger hit-zone
-     to 28px via ::before and providing a 44px pill handle in the center. */
+     The bar is a 1px --border hairline: the 10/12px --bg-dark band it was read
+     as a thick border between the panes (「邊框太粗」, 2026-12-09, iPhone Duo
+     sideways). The invisible hit-zone (::before) reaches over both panes, and
+     a 40–44px pill sits centred on the line. */
   .dashboard-splitter {
     position: relative;
     flex: none;
-    background: var(--bg-dark);
-    display: grid;
-    place-items: center;
+    background: var(--border);
     touch-action: none;
     user-select: none;
     -webkit-user-select: none;
@@ -1278,7 +1278,7 @@
   }
 
   .dashboard-splitter.splitter-vertical {
-    width: 10px;
+    width: 1px;
     cursor: col-resize;
   }
 
@@ -1290,7 +1290,7 @@
   }
 
   .dashboard-splitter.splitter-horizontal {
-    height: 10px;
+    height: 1px;
     width: 100%;
     cursor: row-resize;
   }
@@ -1305,18 +1305,23 @@
   .dashboard-splitter:hover,
   .dashboard-splitter.dragging,
   .dashboard-splitter:focus-visible {
-    background: rgb(88 101 242 / 0.35);
+    background: var(--accent);
     outline: none;
   }
 
   /* Grab-friendly pill handle (like iPadOS Split View divider pill) */
+  /* Centred on the line, wider than it: placed absolutely (translate, so the
+     hover transform still composes), no dark ring round it. Solid, not
+     translucent: half of it lies over the pane in use, whose accent frame
+     would show through. */
   .dashboard-splitter-grip {
-    position: relative;
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    translate: -50% -50%;
     z-index: 2;
     border-radius: 999px;
-    background: var(--text-2);
-    opacity: 0.65;
-    box-shadow: 0 0 0 3px rgb(0 0 0 / 0.22);
+    background: color-mix(in srgb, var(--text-2) 65%, var(--bg));
     transition:
       opacity 0.15s ease,
       background 0.15s ease,
@@ -1336,22 +1341,15 @@
   }
 
   @media (pointer: coarse) {
-    .dashboard-splitter.splitter-vertical {
-      width: 12px;
-    }
-
+    /* A finger gets a 29px strip over the hairline. */
     .dashboard-splitter.splitter-vertical::before {
-      left: -12px;
-      right: -12px;
-    }
-
-    .dashboard-splitter.splitter-horizontal {
-      height: 12px;
+      left: -14px;
+      right: -14px;
     }
 
     .dashboard-splitter.splitter-horizontal::before {
-      top: -12px;
-      bottom: -12px;
+      top: -14px;
+      bottom: -14px;
     }
 
     .dashboard-splitter.splitter-vertical .dashboard-splitter-grip {

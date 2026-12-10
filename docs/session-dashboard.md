@@ -143,8 +143,8 @@ Every pane in the multi-session grid provides 100% feature parity with the prima
 ## 5. Touch Hit-Zones, Interaction Models, & Drag-and-Swap
 
 ### Expanded Touch Hit-Zones
-- Visual splitter width: `10px` on desktop, `12px` on touch devices, featuring an iPadOS Split-View style rounded pill handle (`40–44px` length, `4px` thickness).
-- Draggable hit-target: An invisible `::before` pseudo-element expands the interactive touch zone to **`28px`** (pointer: fine) and **`36px`** (`@media (pointer: coarse)`), eliminating missed touches on touchscreens.
+- Visual splitter: a `1px` `--border` line (accent while hovered or dragged), with a solid rounded pill handle centred on it (`40–44px` long, `4–5px` thick, no ring). It was a `10px` (desktop) / `12px` (touch) `--bg-dark` band until 2026-12-09, when the owner found it too thick between two panes on the iPhone Duo held sideways (「邊框太粗」). The invisible hit-zone (`::before`) still reaches over both panes: `±9px` with a mouse, `±14px` (a 29px strip) on touch.
+- Draggable hit-target: An invisible `::before` pseudo-element widens the 1px line to a **`19px`** strip (pointer: fine) and a **`29px`** strip (`@media (pointer: coarse)`), reaching over both panes, so a finger never has to find the line itself (`test/e2e/dashboard-splitter-line.spec.ts` presses 12px either side of it).
 
 ### High-Frequency Pointer Tracking
 - Splitter dragging samples pointer events via `getCoalescedEvents()` where supported, ensuring smooth tracking with 120Hz/240Hz digitizers (such as Apple Pencil).
