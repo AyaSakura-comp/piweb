@@ -22,14 +22,14 @@ function memoryStorage(initial: Record<string, string> = {}) {
 }
 
 describe('voice input settings', () => {
-  it('defaults to the Komorebi server, TEA for the sentences and its Gemma 4 E2B on the CPU', () => {
+  it('defaults to the Komorebi server, Transcribe 2 (CPU Q5_K) and LFM3-VL-2B on the CPU', () => {
     const settings = readVoiceSettings(memoryStorage());
     expect(settings).toEqual(DEFAULT_VOICE_SETTINGS);
     expect(dictationOptions(settings)).toEqual({
       url: 'wss://komorebi.crayfish-monitor.ts.net/v1/realtime',
       processing: true,
-      model: 'komorebi-tea-npu-e2b',
-      refine: 'npu-e2b',
+      model: 'komorebi-transcribe2-cpu-lfm',
+      refine: 'cpu-lfm',
     });
   });
 
@@ -44,7 +44,7 @@ describe('voice input settings', () => {
     expect(dictationOptions(settings)).toEqual({
       url: 'wss://voice.example/v1/realtime',
       processing: true,
-      model: 'komorebi-tea',
+      model: 'komorebi-transcribe2',
       refine: { provider: 'openai', base_url: 'https://api.example/v1', model: 'tidy', api_key: 'k' },
     });
   });
@@ -54,7 +54,7 @@ describe('voice input settings', () => {
     saveVoiceSettings({ ...DEFAULT_VOICE_SETTINGS, tidy: false }, storage);
     const settings = readVoiceSettings(storage);
     expect(settings.tidy).toBe(false);
-    expect(dictationOptions(settings)).toMatchObject({ model: 'komorebi-tea-npu-e2b', refine: false });
+    expect(dictationOptions(settings)).toMatchObject({ model: 'komorebi-transcribe2-cpu-lfm', refine: false });
     // Off wins over a custom clean-up API too; on by default.
     expect(
       dictationOptions({ ...settings, refineUrl: 'https://api.example/v1' }).refine,
@@ -172,8 +172,8 @@ describe('voice status', () => {
   const backends = (asr: string, refine: string, reason = '') => ({
     type: 'komorebi.backends',
     backends: [
-      { role: 'asr', name: 'sensevoice', state: asr, reason: asr === 'unavailable' ? reason : '' },
-      { role: 'refine', name: 'npu-e2b', state: refine, reason: refine === 'unavailable' ? reason : '' },
+      { role: 'asr', name: 'transcribe2', state: asr, reason: asr === 'unavailable' ? reason : '' },
+      { role: 'refine', name: 'cpu-lfm', state: refine, reason: refine === 'unavailable' ? reason : '' },
     ],
   });
 

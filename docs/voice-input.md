@@ -199,18 +199,17 @@ stop so iOS does not ask for permission again.
 
 Per browser (`localStorage` `piweb.voiceIme.settings`; `tidy` added 2026-10-26, `callAudio` 2026-10-27):
 
-The recognizer is not a setting: finished sentences are recognized by **TEA-ASR-1.1-mini**
-(`komorebi-tea*`; 2026-11-01, the user: 「Piweb 也一起調整」 after Komorebi's IME page made it the
-default). On Taiwanese speech it makes about half SenseVoice's errors and takes ~0.4 s more a
-sentence; the live text while speaking still comes from SenseVoice. When the host cannot start
-TEA (memory), the box says 語音辨識無法啟動（…）.
+The recognizer is not a setting: both live partials and finished sentences are recognized by
+**Cohere Transcribe 2 (2B Q5_K via `transcribe2.cpp`, pure CPU, 0 VRAM)**
+(`komorebi-transcribe2*`, ~80–150 ms for typical sentences; replaced TEA-ASR + Gemma E2B on
+2026-12-10). When the host cannot start the recognizer, the box says 語音辨識無法啟動（…）.
 
 | field | default | meaning |
 |---|---|---|
 | 語音伺服器 | `wss://komorebi.crayfish-monitor.ts.net/v1/realtime` | the Komorebi realtime endpoint |
 | 整理草稿 (switch) | on | off = the SDK's `refine: false` (the Komorebi IME page's 整理全文 switch): sentences go in as heard, nothing is rewritten, fastest and unaffected by a busy host; the clean-up API fields grey out. `setRefine` applies it from the next sentence |
 | 通話模式收音 (switch) | on | the SDK's `processing`: the browser's echo cancellation, noise suppression and auto gain (`getUserMedia`). On an iPhone that is the voice processing used for calls; off records the microphone as is and leaves the cleaning to Komorebi's DeepFilterNet 3. A change reopens the microphone |
-| 整理草稿用的 API URL | empty | empty = Komorebi's **Gemma 4 E2B on the NPU** (`model: komorebi-tea-npu-e2b`, `refine: 'npu-e2b'`; the CPU E2B was turned off 2026-11-03); a URL = any OpenAI-compatible API (`model: komorebi-tea`, `refine: {provider: 'openai', base_url, model, api_key}`) |
+| 整理草稿用的 API URL | empty | empty = Komorebi's **LFM3-VL-2B on the CPU** (`model: komorebi-transcribe2-cpu-lfm`, `refine: 'cpu-lfm'`); a URL = any OpenAI-compatible API (`model: komorebi-transcribe2`, `refine: {provider: 'openai', base_url, model, api_key}`) |
 | 模型 / API key | — | shown only with a custom URL |
 
 A change applies at once: a new server reconnects, a new clean-up model applies

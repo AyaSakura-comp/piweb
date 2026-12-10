@@ -85,7 +85,7 @@ export const DEFAULT_VOICE_SETTINGS = Object.freeze({
   // (getUserMedia). On an iPhone they record like a phone call; off, the mic
   // records as is and Komorebi's own denoiser does the cleaning.
   callAudio: true,
-  // Empty: Komorebi's own Gemma 4 E2B on the NPU cleans the draft up.
+  // Empty: Komorebi's own LFM3-VL-2B on the CPU cleans the draft up.
   refineUrl: '',
   refineModel: '',
   refineKey: '',
@@ -120,23 +120,27 @@ export function saveVoiceSettings(settings, storage = globalThis.localStorage) {
 }
 
 /**
- * The Dictation model and refine options for these settings. Finished sentences are recognized
- * by TEA-ASR (`komorebi-tea*`, as on the Komorebi IME page since 2026-11-01: about half
- * SenseVoice's errors on Taiwanese speech, ~0.4 s more a sentence); the live text while
- * speaking still comes from SenseVoice. Komorebi's own clean-up is Gemma 4 E2B on the NPU
- * (XDNA-vLLM); its CPU E2B was turned off on 2026-11-03.
+ * The Dictation model and refine options for these settings. Both live partials and
+ * finished sentences are recognized by Cohere Transcribe 2 (2B Q5_K via transcribe2.cpp
+ * on pure CPU, 0 VRAM; `komorebi-transcribe2*`). Komorebi's default clean-up is
+ * LFM3-VL-2B on the CPU (`cpu-lfm`).
  */
 export function dictationOptions(settings) {
   const url = settings.url || DEFAULT_VOICE_SETTINGS.url;
   const processing = settings.callAudio !== false;
   if (settings.tidy === false) {
-    return { url, processing, model: settings.refineUrl ? 'komorebi-tea' : 'komorebi-tea-npu-e2b', refine: false };
+    return {
+      url,
+      processing,
+      model: settings.refineUrl ? 'komorebi-transcribe2' : 'komorebi-transcribe2-cpu-lfm',
+      refine: false,
+    };
   }
-  if (!settings.refineUrl) return { url, processing, model: 'komorebi-tea-npu-e2b', refine: 'npu-e2b' };
+  if (!settings.refineUrl) return { url, processing, model: 'komorebi-transcribe2-cpu-lfm', refine: 'cpu-lfm' };
   return {
     url,
     processing,
-    model: 'komorebi-tea',
+    model: 'komorebi-transcribe2',
     refine: {
       provider: 'openai',
       base_url: settings.refineUrl,
@@ -1216,7 +1220,10 @@ export function createVoiceIme({
         if (on) void start();
         return;
       }
-      d.model = options.model;
+      if (d.model !== options.model) {
+        if (typeof d.setModel === 'function') d.setModel(options.model);
+        else d.model = options.model;
+      }
       d.setRefine(options.refine);
       // A running microphone reopens with the new processing.
       d.setProcessing(options.processing).catch((err) => {
