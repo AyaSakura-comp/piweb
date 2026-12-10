@@ -8,15 +8,23 @@
 // as it was: the chip never takes focus (which would close the keyboard) and
 // never focuses the box (which would open it). Editing the word out of the box, or
 // sending, releases the chip. More chips than fit scroll sideways.
+//
+// In front of the words: the user's command phrases ("merge back to main"),
+// counted by the worker over 30 days whatever window is picked (2026-12-10,
+// 「Piweb 這邊有沒有 merge back to main 的功能？」). A chip puts the whole phrase in.
 export const HOT_KEYWORDS_URL = '/media/piweb-shared/hot-keywords.json';
 export const HOT_KEYWORDS_STORAGE_KEY = 'piweb.hot_keywords_days';
 export const DEFAULT_WINDOW_DAYS = '1';
 const MAX_CHIPS = 10;
+const MAX_PHRASES = 3;
 
 const escapeRe = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-// Latin words match on word boundaries ("push" not inside "pushed"); CJK has none.
+// Latin words and phrases match on word boundaries ("push" not inside
+// "pushed"); CJK has none.
 const wordPattern = (word) =>
-  /^[\w-]+$/.test(word) ? new RegExp(`(^|[^\\w-])${escapeRe(word)}(?![\\w-])`, 'i') : new RegExp(escapeRe(word));
+  /^[\w.-]+(?: [\w.-]+)*$/.test(word)
+    ? new RegExp(`(^|[^\\w-])${escapeRe(word)}(?![\\w-])`, 'i')
+    : new RegExp(escapeRe(word));
 
 export function createHotKeywords({ container, input, select, fetchImpl = fetch, storage = null }) {
   let storageImpl = storage;
@@ -49,11 +57,20 @@ export function createHotKeywords({ container, input, select, fetchImpl = fetch,
         windowItems = cachedData?.items;
       }
     }
-    items = Array.isArray(windowItems)
-      ? windowItems
-          .filter((item) => typeof item?.word === 'string' && item.word)
-          .slice(0, MAX_CHIPS)
-      : [];
+    const valid = (list) =>
+      Array.isArray(list) ? list.filter((item) => typeof item?.word === 'string' && item.word) : [];
+    const phraseDays = cachedData?.phraseWindowDays ?? 30;
+    const phrases = valid(cachedData?.phrases)
+      .slice(0, MAX_PHRASES)
+      .map((item) => ({ ...item, days: phraseDays }));
+    const taken = new Set(phrases.map((item) => item.word));
+    items = [
+      ...phrases,
+      ...valid(windowItems)
+        .filter((item) => !taken.has(item.word))
+        .slice(0, MAX_CHIPS)
+        .map((item) => ({ ...item, days: selectedDays })),
+    ];
     render();
     sync();
   }
@@ -77,7 +94,7 @@ export function createHotKeywords({ container, input, select, fetchImpl = fetch,
       button.textContent = item.word;
       button.dataset.word = item.word;
       button.setAttribute('aria-pressed', String(selected.has(item.word)));
-      button.title = `${selectedDays} 天內用了 ${item.count} 次`;
+      button.title = `${item.days} 天內用了 ${item.count} 次`;
       bindTap(button, () => toggle(item.word));
       container.append(button);
     }

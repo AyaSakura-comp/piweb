@@ -68,3 +68,94 @@ export function rankHotKeywords(messages: string[], count = HOT_KEYWORD_COUNT): 
     .slice(0, count)
     .map(([word, uses]) => ({ word, count: uses }));
 }
+
+/*
+ * Command phrases: the few-word commands the user sends again and again,
+ * shown as chips in front of the words. 2026-12-10: 「Piweb 這邊有沒有 merge back
+ * to main 的功能？我看他少了一些」. "merge back to main" had been sent 1–5 times a
+ * week since September, but the chips are single words over a short window, so
+ * it never showed (only "merge", and only in the 30-day window).
+ *
+ * A phrase is 2–5 Latin words in a row (no punctuation between them) that does
+ * not begin or end with filler, used in at least three messages over the last
+ * 30 days — a habit, not the day's topic, so the window is fixed. It must lead
+ * a message or a line in at least half of those uses: that is what a command
+ * looks like, and it leaves out topics that recur mid-sentence ("decode tps",
+ * "pi agent"). Of a phrase and a longer one holding it in nearly as many
+ * messages, the longer one is kept ("merge back to main", not "merge back").
+ */
+export const HOT_PHRASE_WINDOW_DAYS = 30;
+export const HOT_PHRASE_COUNT = 3;
+const PHRASE_MIN_USES = 3;
+const PHRASE_LONGEST = 5;
+/** A longer phrase replaces a shorter one it holds when used in this share of its messages. */
+const PHRASE_COVER = 0.75;
+const LATIN_WORD = /^[a-z0-9][a-z0-9._-]*$/u;
+
+interface PhraseUse {
+  text: string;
+  leads: boolean;
+}
+
+/** The distinct phrases of one message, each with how it was written and whether it led a line. */
+export function messagePhrases(content: string): Map<string, PhraseUse> {
+  const text = ownText(content).trim();
+  const found = new Map<string, PhraseUse>();
+  if (!text || text.startsWith('/')) return found;
+  let run: Array<{ word: string; start: number; end: number }> = [];
+  let runLeads = true;
+  const flush = () => {
+    for (let length = 2; length <= PHRASE_LONGEST; length++) {
+      for (let i = 0; i + length <= run.length; i++) {
+        const part = run.slice(i, i + length);
+        const [first, last] = [part[0].word, part[length - 1].word];
+        if (STOP_WORDS.has(first) || STOP_WORDS.has(last) || /^\d/u.test(first) || /^\d+$/u.test(last)) continue;
+        if (!part.every(({ word }) => LATIN_WORD.test(word))) continue;
+        const key = part.map(({ word }) => word).join(' ');
+        const leads = runLeads && i === 0;
+        const seen = found.get(key);
+        if (seen) seen.leads ||= leads;
+        else found.set(key, { text: text.slice(part[0].start, part[length - 1].end).replace(/\s+/gu, ' '), leads });
+      }
+    }
+    run = [];
+  };
+  for (const part of words.segment(text)) {
+    if (part.isWordLike) run.push({ word: part.segment, start: part.index, end: part.index + part.segment.length });
+    else if (!/^[ \t]+$/u.test(part.segment)) {
+      // Punctuation ends a phrase; a new line starts one that can lead.
+      flush();
+      runLeads = /\n/u.test(part.segment);
+    }
+  }
+  flush();
+  return found;
+}
+
+/** The user's command phrases, most used first (ties alphabetical). `word` holds the phrase. */
+export function rankHotPhrases(messages: string[], count = HOT_PHRASE_COUNT): HotKeyword[] {
+  const uses = new Map<string, { count: number; leads: number; text: string }>();
+  for (const message of messages) {
+    for (const [key, use] of messagePhrases(message)) {
+      const entry = uses.get(key) ?? { count: 0, leads: 0, text: use.text };
+      entry.count += 1;
+      if (use.leads) entry.leads += 1;
+      uses.set(key, entry);
+    }
+  }
+  const frequent = [...uses].filter(([, entry]) => entry.count >= PHRASE_MIN_USES);
+  // Longest first, so a phrase is checked against every longer one kept before it.
+  frequent.sort((a, b) => b[0].split(' ').length - a[0].split(' ').length);
+  const kept: Array<[string, { count: number; leads: number; text: string }]> = [];
+  for (const [key, entry] of frequent) {
+    const covered = kept.some(
+      ([longer, other]) => ` ${longer} `.includes(` ${key} `) && other.count >= PHRASE_COVER * entry.count,
+    );
+    if (!covered) kept.push([key, entry]);
+  }
+  return kept
+    .filter(([, entry]) => entry.leads * 2 >= entry.count)
+    .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
+    .slice(0, count)
+    .map(([, entry]) => ({ word: entry.text, count: entry.count }));
+}

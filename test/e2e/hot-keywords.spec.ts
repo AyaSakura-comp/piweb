@@ -168,3 +168,61 @@ test('switches keyword window days from the settings dialog and persists to loca
   await page.locator('#btn-settings-close').click();
   await expect(row.locator('.hot-keyword')).toHaveText(['deploy', 'push']);
 });
+
+// 「Piweb 這邊有沒有 merge back to main 的功能？我看他少了一些」 (2026-12-10): the
+// commands the user keeps sending come first, the same in every window, and
+// put the whole phrase in the box.
+test('command phrases come first in every window and put the whole phrase in the box', async ({ page }, info) => {
+  const sent: unknown[] = [];
+  await page.route('**/media/piweb-shared/hot-keywords.json', (route) =>
+    route.fulfill({
+      json: {
+        generatedAt: '2026-12-10T00:00:00Z',
+        windowDays: 1,
+        items: [{ word: 'npu', count: 4 }, { word: 'deploy', count: 3 }],
+        windows: {
+          '1': [{ word: 'npu', count: 4 }, { word: 'deploy', count: 3 }],
+          '7': [{ word: 'push', count: 17 }, { word: 'tps', count: 16 }],
+        },
+        phrases: [
+          { word: 'merge back to main', count: 10 },
+          { word: 'deploy push', count: 7 },
+        ],
+        phraseWindowDays: 30,
+      },
+    }),
+  );
+  await mockApi(page, sent);
+  await page.addInitScript(() => localStorage.setItem('piweb.mode', 'sessions'));
+  await page.goto('/');
+  const row = page.locator('#hot-keywords');
+  await expect(row.locator('.hot-keyword')).toHaveText(['merge back to main', 'deploy push', 'npu', 'deploy']);
+  await expect(row.locator('.hot-keyword').first()).toHaveAttribute('title', '30 天內用了 10 次');
+  await expect(row.locator('.hot-keyword').nth(2)).toHaveAttribute('title', '1 天內用了 4 次');
+  await page.screenshot({ path: info.outputPath('hot-phrases.png') });
+
+  const box = page.locator('#input');
+  const chip = (word: string) => row.locator(`.hot-keyword[data-word="${word}"]`);
+  await box.fill('修好之後');
+  await chip('merge back to main').click();
+  await expect(box).toHaveValue('修好之後 merge back to main');
+  await expect(chip('merge back to main')).toHaveAttribute('aria-pressed', 'true');
+  await chip('npu').click();
+  await expect(box).toHaveValue('修好之後 merge back to main npu');
+  // A second tap takes the whole phrase out again, and only it.
+  await chip('merge back to main').click();
+  await expect(box).toHaveValue('修好之後 npu');
+  await expect(chip('merge back to main')).toHaveAttribute('aria-pressed', 'false');
+  // Editing the phrase away releases the chip.
+  await chip('deploy push').click();
+  await expect(box).toHaveValue('修好之後 npu deploy push');
+  await box.fill('修好之後 npu deploy');
+  await box.dispatchEvent('input');
+  await expect(chip('deploy push')).toHaveAttribute('aria-pressed', 'false');
+  expect(sent).toEqual([]);
+
+  // Another window changes the words, not the phrases.
+  await page.evaluate(() => localStorage.setItem('piweb.hot_keywords_days', '7'));
+  await page.reload();
+  await expect(row.locator('.hot-keyword')).toHaveText(['merge back to main', 'deploy push', 'push', 'tps']);
+});

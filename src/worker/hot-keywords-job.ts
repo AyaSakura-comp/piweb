@@ -5,8 +5,10 @@ import { latestWebEventId, listRecentUserMessages } from '../db.js';
 import { logger } from '../logger.js';
 import {
   HOT_KEYWORD_WINDOW_DAYS,
+  HOT_PHRASE_WINDOW_DAYS,
   SUPPORTED_HOT_KEYWORD_WINDOWS,
   rankHotKeywords,
+  rankHotPhrases,
   type HotKeyword,
 } from '../agent/hot-keywords.js';
 
@@ -26,8 +28,14 @@ let countedThrough = -1;
 
 export function publishHotKeywords(): void {
   const windows: Record<number, HotKeyword[]> = {};
+  let phrases: HotKeyword[] = [];
   for (const days of SUPPORTED_HOT_KEYWORD_WINDOWS) {
-    windows[days] = rankHotKeywords(listRecentUserMessages(days));
+    const messages = listRecentUserMessages(days);
+    windows[days] = rankHotKeywords(messages);
+    if (days === HOT_PHRASE_WINDOW_DAYS) phrases = rankHotPhrases(messages);
+  }
+  if (!(SUPPORTED_HOT_KEYWORD_WINDOWS as readonly number[]).includes(HOT_PHRASE_WINDOW_DAYS)) {
+    phrases = rankHotPhrases(listRecentUserMessages(HOT_PHRASE_WINDOW_DAYS));
   }
   const items = windows[HOT_KEYWORD_WINDOW_DAYS] ?? windows[1] ?? [];
   const target = join(config.webMediaDir, HOT_KEYWORDS_RELATIVE_PATH);
@@ -40,6 +48,9 @@ export function publishHotKeywords(): void {
       windowDays: HOT_KEYWORD_WINDOW_DAYS,
       items,
       windows,
+      // Command phrases (30 days, every window shows them in front of the words).
+      phrases,
+      phraseWindowDays: HOT_PHRASE_WINDOW_DAYS,
     }),
     { mode: 0o644 },
   );
