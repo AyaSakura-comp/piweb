@@ -1356,6 +1356,8 @@ export function renderMediaElement(type, rawUrl, alt = '') {
   return img;
 }
 
+const URL_STOP =
+  '`\\u2014\\u2018-\\u201d\\u2026\\u3000-\\u303f\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65';
 const INLINE_RE = new RegExp(
   [
     '(`+)([\\s\\S]+?)\\1', // `code`
@@ -1367,7 +1369,9 @@ const INLINE_RE = new RegExp(
     '\\[\\[(image|video|file)\\s*:\\s*([^\\]]+?)\\s*\\]\\]', // [[image: url]]
     '!\\[([^\\]]*)\\]\\(([^)\\s]+)\\)', // ![alt](url)
     '\\[([^\\]]+)\\]\\(([^)\\s]+)\\)', // [text](url)
-    '(https?://[^\\s<>()]+)', // bare url
+    // bare url: ends at Chinese punctuation or a backtick (client/document-context.js
+    // endBareUrls, 2026-12-11), and like GFM not on a trailing . , : ; ! ? ' "
+    `(https?://[^\\s<>()${URL_STOP}]*[^\\s<>()${URL_STOP}.,:;!?'"])`,
   ].join('|'),
   'g',
 );

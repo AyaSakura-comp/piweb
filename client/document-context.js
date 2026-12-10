@@ -164,6 +164,47 @@ export function protectCurrencyDollars(source) {
     .join('\n');
 }
 
+// A bare URL ends where Chinese punctuation or a backtick begins. GFM runs a
+// bare URL up to the next space, and Chinese has no space after it: a reply's
+// `https://github.com/…/xdna2-pipe-sim（`main` → `b071fc5`）` became one link
+// to `…xdna2-pipe-sim（`main``, so a tap copied a wrong address and `main` lost
+// its code look (2026-12-11, 「修正bug」). The renderer's own parser says which
+// links are bare URLs (not `[text](url)`, not `<url>`, not inside a link); each
+// that runs into a stop character is written as `<url>` up to it, which no
+// parser extends. Parsing again catches a URL that was swallowed with the one
+// before it (`https://a、https://b`). Characters a URL may hold (a query, a
+// path in Chinese) are kept.
+const URL_STOP =
+  '`\u2014\u2018-\u201d\u2026\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65';
+const RUN_ON_URL = new RegExp(`https?://[^\\s<>]*[${URL_STOP}]`, 'i');
+const STOP_AT = new RegExp(`[${URL_STOP}]`);
+// What GFM itself leaves out of a bare URL's end.
+const URL_TRAILING = /[.,:;!?'"*_~]+$/;
+
+export function endBareUrls(source) {
+  for (let round = 0; round < 8 && RUN_ON_URL.test(source); round++) {
+    const cuts = [];
+    const visit = (node, inLink) => {
+      if (node.type === 'link' && !inLink && node.position) {
+        const start = node.position.start.offset;
+        const written = source.slice(start, node.position.end.offset);
+        const stop = /^https?:\/\//i.test(written) ? written.search(STOP_AT) : -1;
+        if (stop > 0) {
+          const url = written.slice(0, stop).replace(URL_TRAILING, '');
+          if (/^https?:\/\/[^/?#]+/i.test(url)) cuts.push([start, start + url.length]);
+        }
+      }
+      for (const child of node.children || []) visit(child, inLink || node.type === 'link');
+    };
+    visit(documentParser.parse(source), false);
+    if (!cuts.length) break;
+    for (const [start, end] of cuts.sort((a, b) => b[0] - a[0])) {
+      source = `${source.slice(0, start)}<${source.slice(start, end)}>${source.slice(end)}`;
+    }
+  }
+  return source;
+}
+
 export function documentDefinitions(source) {
   const definitions = new Map();
   walk(documentParser.parse(source), (node) => {

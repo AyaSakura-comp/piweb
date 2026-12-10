@@ -27,6 +27,7 @@ import {
 } from '../public/media-files.js';
 import {
   documentDefinitions,
+  endBareUrls,
   normalizeDisplayMath,
   protectCurrencyDollars,
   remarkDocumentDefinitions,
@@ -164,7 +165,7 @@ function Link({ href, children, node: _node, className = '', ...props }) {
 const components = { pre: Pre, table: Table, img: Image, a: Link };
 const options = { components, remarkPlugins, rehypePlugins, skipHtml: true };
 
-const preprocessReply = (source) => preprocessLaTeX(protectCurrencyDollars(source));
+const preprocessReply = (source) => preprocessLaTeX(protectCurrencyDollars(endBareUrls(source)));
 const preprocessDocument = (source) => normalizeDisplayMath(preprocessReply(source));
 
 function Reply({ source, media, animate, complete }) {
