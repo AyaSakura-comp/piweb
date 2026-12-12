@@ -301,12 +301,16 @@ RPC process for its current folder instead of starting one per turn:
   retires the parked process within about a second. The archived conversation
   keeps its folder; its next message starts its own process.
 - **Started ahead of time.** While Life has no queued or running work, the
-  queue loop (`keepLifeRpcWarm`, every 2 s) makes sure a parked process exists
+  queue loop (`keepRpcWarm`, every 2 s) makes sure a parked process exists
   for the current Life folder with the current model/thinking
   (`warmRpcSession`): after worker start, after New Life, after a settings
-  change (the old process is retired, a new one started), and after the parked
-  process is recycled. Starting holds the lease for the ~1.2 s Pi needs to
-  answer `get_state`; a start that fails waits a minute before the next try.
+  change (the old process is retired, a new one started on the next check), and
+  after the parked process is recycled. Starting holds the lease for the ~1.2 s
+  Pi needs to answer `get_state`; a start that fails waits a minute before the
+  next try. The loop stands back while anything else owns the channel
+  (`channelHasOtherOwners`: a request or upload lease, a pending or running
+  control), so a `pi new` or New Life in progress never finds a lease it did
+  not expect.
 - **Recycled.** A process parked for `RPC_IDLE_TIMEOUT_MS` (10 min) is retired
   and a fresh one started, so a rebuilt Pi or a changed extension is picked up
   as for standard sessions.
@@ -316,6 +320,29 @@ RPC process for its current folder instead of starting one per turn:
 Measured end to end on an isolated worker with a fake model (8 messages each,
 2026-12-12): enqueue → model request median 2.14 s before, 0.054 s resident.
 `LIFE_RPC_RESIDENT=false` restores a fresh process for every Life turn.
+
+#### More than one session (`RPC_WARM_SESSIONS`, default 3)
+
+The same loop keeps a Pi process ready for the standard sessions most likely
+to get the next message: the most recently messaged ones in the last day
+(`recentlyMessagedStandardChannels`), on a Pi model, up to
+`RPC_WARM_SESSIONS`. Sessions on agy or Claude Code are skipped (they have
+their own processes) and do not use up a slot; a session whose Pi is working
+counts toward the cap.
+
+- A standard warm process is **not parked**: it keeps its lease and the
+  ordinary idle timeout, exactly as it does for 10 minutes after any turn.
+  Nothing new can be blocked by it: `pi new` closes it first, delete/purge
+  revoke its lease, and the loop does not start one while a control or a
+  request owns the session.
+- At most one process is started per check (2 s), Life first, so starts never
+  pile up on the CPU. After the idle timeout a process is retired and, while
+  the session is still among the most recent, started again.
+- An idle Pi is about 190 MB and makes no model request (no slot, no KV
+  change); with the default that is Life + 3 ≈ 0.75 GB.
+- Messages with attachments and until-done still use the one-shot process
+  (the warm one is closed first), as before.
+- `RPC_WARM_SESSIONS=0` keeps only what a turn leaves warm.
 
 `test/rpc-session-ownership.test.ts` verifies both autonomous follow-ups and
 children: New stays blocked until delivery is released, then the RPC exits,
@@ -468,7 +495,7 @@ shared composer cannot retain Life as an invisible destination.
 | Channel discriminator and thinking levels | `src/types.ts` |
 | Authenticated endpoint and management guards | `src/web/server.ts` |
 | Exact Pi runtime-default probe (cached) | `src/agent/channel-settings.ts` |
-| Resident Life process: park, lease again, start ahead | `src/agent/rpc-session.ts`, `keepLifeRpcWarm` in `src/agent/queue.ts` |
+| Resident Life process: park, lease again, start ahead | `src/agent/rpc-session.ts`, `keepRpcWarm` in `src/agent/queue.ts` |
 | Per-turn dispatch, RPC/one-shot continuity | `src/agent/queue.ts`, `src/agent/rpc-session.ts` |
 | Gesture, mode state, navigation ownership | `public/app.js` |
 | Life chrome and edge affordance | `public/index.html`, `public/app.css` |

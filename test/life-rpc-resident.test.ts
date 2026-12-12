@@ -37,6 +37,7 @@ const ENV_KEYS = [
   'POLL_INTERVAL_MS',
   'RPC_IDLE_TIMEOUT_MS',
   'RPC_STEER',
+  'RPC_WARM_SESSIONS',
   'SESSIONS_DIR',
   'WEB_MEDIA_DIR',
   'WEB_UPLOAD_DIR',
@@ -230,6 +231,8 @@ describe('resident Life RPC session', () => {
 
       rpc.parkRpcSession(life.folder);
       const changed = { ...opts, model: 'fake/other' };
+      // The stale process is retired first; the next call starts the new one.
+      await expect(rpc.warmRpcSession(life.folder, changed)).resolves.toBe('replacing');
       await expect(rpc.warmRpcSession(life.folder, changed)).resolves.toBe('started');
       const starts = startsOf(fake.starts);
       expect(starts).toHaveLength(2);
@@ -314,6 +317,161 @@ describe('resident Life RPC session', () => {
       await queue.stopProcessingLoop({ timeoutMs: 1_000 });
       inspect.close();
       freshDb.closeDb();
+    }
+  }, 20000);
+});
+
+describe('warm standard sessions (RPC_WARM_SESSIONS)', () => {
+  const settings = (rawModelRef: string) => ({
+    rawModelRef,
+    displayModel: rawModelRef,
+    modelInfo: undefined,
+    modelSource: 'default',
+    requestedThinking: 'low',
+    effectiveThinking: 'low',
+    hasManagedThinking: true,
+    thinkingSource: 'default',
+    thinkingAdjusted: false,
+    effectiveCwd: '/tmp',
+    cwdSource: 'default',
+  });
+
+  async function setUpSessions(env: Record<string, string>) {
+    process.env.POLL_INTERVAL_MS = '5';
+    process.env.MAX_CONCURRENCY = '2';
+    Object.assign(process.env, env);
+    const base = await setUp();
+    const { db } = base;
+    const register = (jid: string, folder: string) =>
+      db.registerChannel({
+        jid,
+        name: jid,
+        folder,
+        requiresTrigger: false,
+        isMain: false,
+        cwdOverride: '',
+      } as any);
+    // Messaged earlier today, oldest first: "old", "recent", then "agy".
+    register('web:old', 'web_old');
+    register('web:recent', 'web_recent');
+    register('web:agy', 'web_agy');
+    const write = new Database(process.env.DB_PATH!);
+    const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    const insert = write.prepare(
+      "insert into message_queue (channel_jid, sender, sender_name, content, timestamp, status) values (?, 'web', 'web', 'earlier', ?, 'done')",
+    );
+    insert.run('web:old', at(300));
+    insert.run('web:recent', at(200));
+    insert.run('web:agy', at(100));
+    computeEffectiveChannelSettingsMock.mockImplementation(async (channel: { jid: string }) =>
+      settings(channel.jid === 'web:agy' ? 'agy/gemini-test' : 'fake/model'),
+    );
+    const queue = await import('../src/agent/queue.js');
+    const replies: string[] = [];
+    base.transport.setTransport({
+      sendResponse: vi.fn(async (jid: string, text: string) => {
+        replies.push(`${jid}: ${text}`);
+        return true;
+      }),
+      sendFilesResponse: vi.fn().mockResolvedValue(true),
+      setTyping: vi.fn(async (jid: string) => db.setChannelBusy(jid, true)),
+      clearTyping: vi.fn(async (jid: string) => db.setChannelBusy(jid, false)),
+      createEventStreamer: () => vi.fn().mockResolvedValue(undefined),
+    });
+    return { ...base, write, queue, replies };
+  }
+
+  const folderOf = (start: { args: string[] }) => {
+    const dir = start.args[start.args.indexOf('--session-dir') + 1] ?? '';
+    return dir.split('/').pop();
+  };
+
+  it('starts the most recent Pi sessions ahead of their next message and answers from them', async () => {
+    const { fake, db, write, queue, replies, inspect, leases } = await setUpSessions({
+      LIFE_RPC_RESIDENT: 'false',
+      RPC_WARM_SESSIONS: '1',
+    });
+    try {
+      queue.startProcessingLoop();
+      // One slot: "recent" (the agy session is more recent but has no Pi).
+      await vi.waitFor(() => expect(startsOf(fake.starts)).toHaveLength(1), { timeout: 5000 });
+      expect(folderOf(startsOf(fake.starts)[0])).toBe('web_recent');
+      // A standard warm process keeps its lease, as after any turn.
+      await vi.waitFor(() => expect(leases('web:recent')).toBe(1));
+      // Nothing else starts: the cap is reached.
+      await new Promise((r) => setTimeout(r, 2500));
+      expect(startsOf(fake.starts)).toHaveLength(1);
+
+      const rowid = db.enqueueMessage({
+        channelJid: 'web:recent',
+        sender: 'web',
+        senderName: 'web',
+        content: 'hello',
+        timestamp: new Date().toISOString(),
+      });
+      await vi.waitFor(() =>
+        expect(inspect.prepare('select status from message_queue where rowid = ?').get(rowid)).toEqual({
+          status: 'done',
+        }),
+      );
+      expect(replies).toEqual(['web:recent: answer 1']);
+      expect(startsOf(fake.starts)).toHaveLength(1);
+    } finally {
+      await queue.stopProcessingLoop({ timeoutMs: 1_000 });
+      write.close();
+      inspect.close();
+      db.closeDb();
+    }
+  }, 20000);
+
+  it('keeps Life plus the cap warm, and stands back while a control owns a session', async () => {
+    const { fake, db, rpc, write, queue, inspect, leases } = await setUpSessions({
+      LIFE_RPC_RESIDENT: 'true',
+      RPC_WARM_SESSIONS: '2',
+    });
+    try {
+      const life = db.getOrCreateLifeChannel().channel;
+      queue.startProcessingLoop();
+      // Life first, then one start per check: "recent", then "old".
+      await vi.waitFor(() => expect(startsOf(fake.starts)).toHaveLength(3), { timeout: 9000 });
+      expect(startsOf(fake.starts).map(folderOf)).toEqual([life.folder, 'web_recent', 'web_old']);
+      expect(leases(life.jid)).toBe(0);
+
+      // A control (`pi new` would close the process, then require no lease
+      // before it moves the folder): the loop does not start one meanwhile.
+      const control = db.enqueueControl('web:old', 'pi new');
+      await rpc.closeRpcSession('web_old');
+      expect(leases('web:old')).toBe(0);
+      await new Promise((r) => setTimeout(r, 4500));
+      expect(startsOf(fake.starts)).toHaveLength(3);
+      expect(leases('web:old')).toBe(0);
+
+      // Control finished: the session is warm again within a check or two.
+      write.prepare("update control_queue set status = 'done' where rowid = ?").run(control);
+      await vi.waitFor(() => expect(startsOf(fake.starts)).toHaveLength(4), { timeout: 5000 });
+      expect(folderOf(startsOf(fake.starts)[3])).toBe('web_old');
+    } finally {
+      await queue.stopProcessingLoop({ timeoutMs: 1_000 });
+      write.close();
+      inspect.close();
+      db.closeDb();
+    }
+  }, 30000);
+
+  it('starts no standard session with RPC_WARM_SESSIONS=0', async () => {
+    const { fake, db, write, queue, inspect } = await setUpSessions({
+      LIFE_RPC_RESIDENT: 'false',
+      RPC_WARM_SESSIONS: '0',
+    });
+    try {
+      queue.startProcessingLoop();
+      await new Promise((r) => setTimeout(r, 2500));
+      expect(startsOf(fake.starts)).toHaveLength(0);
+    } finally {
+      await queue.stopProcessingLoop({ timeoutMs: 1_000 });
+      write.close();
+      inspect.close();
+      db.closeDb();
     }
   }, 20000);
 });

@@ -19,6 +19,8 @@ import {
   markMessageDone,
   markMessageFailed,
   peekNextMessage,
+  channelHasOtherOwners,
+  recentlyMessagedStandardChannels,
   requeueMessage,
   recoverStuckMessages,
   logMessage,
@@ -44,6 +46,7 @@ import {
   retireRpcSessionWhenSettled,
   parkRpcSession,
   warmRpcSession,
+  rpcSessionLeaseId,
 } from './rpc-session.js';
 import { parseOutboxMarkers } from './outbox.js';
 import { getTransport } from '../transport/index.js';
@@ -275,7 +278,7 @@ function poll(): void {
     answerPendingConfirms();
     interruptSupersededRuns();
     dispatch();
-    keepLifeRpcWarm();
+    keepRpcWarm();
   } catch (err: any) {
     logger.error({ err: err.message }, 'Poll error');
   } finally {
@@ -283,53 +286,110 @@ function poll(): void {
   }
 }
 
-const LIFE_WARM_CHECK_MS = 2_000;
-const LIFE_WARM_RETRY_MS = 60_000;
-let lifeWarmCheckedAt = 0;
-let lifeWarmRetryAt = 0;
-let lifeWarming = false;
+const WARM_CHECK_MS = 2_000;
+const WARM_RETRY_MS = 60_000;
+const WARM_CANDIDATES_REFRESH_MS = 30_000;
+const WARM_RECENT_MS = 24 * 60 * 60_000;
+let warmCheckedAt = 0;
+let warming = false;
+const warmRetryAt = new Map<string, number>();
+let recentStandard: { at: number; jids: string[] } = { at: 0, jids: [] };
+
+/** The channel as it is now, if nothing else owns it and it has no work. */
+function idleForWarm(jid: string): RegisteredChannel | undefined {
+  const channel = getChannel(jid);
+  if (!running || !channel || channel.deletedAt) return undefined;
+  if (activeChannels.has(jid) || peekNextMessage(jid)) return undefined;
+  if (rpcSessionIsStreaming(channel.folder)) return undefined;
+  // A control (`pi new` closes the warm Pi, then checks no lease exists
+  // before it renames the folder), a request or an upload: stand back.
+  if (channelHasOtherOwners(jid, rpcSessionLeaseId(channel.folder))) return undefined;
+  return channel;
+}
+
+/** Life first, then the most recently messaged standard sessions. */
+function warmCandidates(): string[] {
+  const jids: string[] = [];
+  if (config.lifeRpcResident && getChannel('web:life')?.kind === 'life') jids.push('web:life');
+  if (config.rpcWarmSessions > 0) {
+    const now = Date.now();
+    if (now - recentStandard.at >= WARM_CANDIDATES_REFRESH_MS) {
+      recentStandard = {
+        at: now,
+        // Extra rows: sessions on agy/Claude Code are skipped below.
+        jids: recentlyMessagedStandardChannels(
+          new Date(now - WARM_RECENT_MS).toISOString(),
+          config.rpcWarmSessions * 4,
+        ),
+      };
+    }
+    jids.push(...recentStandard.jids);
+  }
+  return jids;
+}
 
 /**
- * Resident Life: keep a parked Pi RPC process ready for the current Life
- * folder, so a Life message skips Pi's start-up. Runs only while Life has no
- * work; a new folder (New Life), changed settings or a recycled process are
- * picked up within a couple of seconds. A start that fails waits a minute.
+ * Keep warm Pi RPC processes ready, so a message skips Pi's start-up (~1.2 s):
+ * Life (parked, LIFE_RPC_RESIDENT) and up to RPC_WARM_SESSIONS standard
+ * sessions on a Pi model, the most recently messaged in the last day. Only
+ * channels with no work and no other owner; at most one start per check, so
+ * starts never pile up on the CPU. A new Life folder, changed settings or a
+ * recycled process is picked up within a couple of seconds; a channel whose
+ * start failed waits a minute.
  */
-function keepLifeRpcWarm(): void {
-  if (!config.rpcSteer || !config.lifeRpcResident || lifeWarming) return;
+function keepRpcWarm(): void {
+  if (!config.rpcSteer || warming) return;
   const now = Date.now();
-  if (now - lifeWarmCheckedAt < LIFE_WARM_CHECK_MS || now < lifeWarmRetryAt) return;
-  lifeWarmCheckedAt = now;
-  const idle = (): RegisteredChannel | undefined => {
-    const life = getChannel('web:life');
-    if (!running || !life || life.kind !== 'life' || life.deletedAt) return undefined;
-    if (activeChannels.has(life.jid) || peekNextMessage(life.jid)) return undefined;
-    return life;
-  };
-  const life = idle();
-  if (!life) return;
-  lifeWarming = true;
+  if (now - warmCheckedAt < WARM_CHECK_MS) return;
+  warmCheckedAt = now;
+  const candidates = warmCandidates();
+  if (candidates.length === 0) return;
+  warming = true;
   void (async () => {
+    let standardWarm = 0;
     try {
-      const effective = await computeEffectiveChannelSettings(life);
-      if (isAgyModelRef(effective.rawModelRef) || isClaudeTmuxModelRef(effective.rawModelRef)) return;
-      // Settings resolution may take a Pi probe; a message may have come in.
-      const current = idle();
-      if (!current || current.folder !== life.folder) return;
-      const state = await warmRpcSession(life.folder, {
-        channelJid: life.jid,
-        channelStorageToken: life.storageToken,
-        channelOwnershipEpoch: life.ownershipEpoch,
-        model: effective.rawModelRef || undefined,
-        thinking: effective.hasManagedThinking ? effective.effectiveThinking : undefined,
-        cwd: effective.effectiveCwd,
-      });
-      if (state === 'started') logger.info({ folder: life.folder }, 'Life RPC session ready ahead of its next message');
+      for (const jid of candidates) {
+        if (!running) return;
+        const isLife = jid === 'web:life';
+        if (!isLife && standardWarm >= config.rpcWarmSessions) break;
+        if ((warmRetryAt.get(jid) ?? 0) > Date.now()) continue;
+        const channel = getChannel(jid);
+        if (!channel || channel.deletedAt) continue;
+        const effective = await computeEffectiveChannelSettings(channel);
+        if (isAgyModelRef(effective.rawModelRef) || isClaudeTmuxModelRef(effective.rawModelRef))
+          continue;
+        // A Pi session counts toward the cap whether it is idle or working
+        // (a working one already has its process).
+        if (!isLife) standardWarm += 1;
+        // Settings resolution may take a Pi probe; work may have come in. The
+        // check and the start's lease are one synchronous step from here.
+        const current = idleForWarm(jid);
+        if (!current || current.folder !== channel.folder) continue;
+        try {
+          const state = await warmRpcSession(current.folder, {
+            channelJid: current.jid,
+            channelStorageToken: current.storageToken,
+            channelOwnershipEpoch: current.ownershipEpoch,
+            model: effective.rawModelRef || undefined,
+            thinking: effective.hasManagedThinking ? effective.effectiveThinking : undefined,
+            cwd: effective.effectiveCwd,
+          });
+          if (state === 'started') {
+            logger.info({ jid, folder: current.folder }, 'RPC session ready ahead of its next message');
+            return;
+          }
+          // A stale process was just retired: start on the next check, which
+          // looks at the channel again first.
+          if (state === 'replacing') return;
+        } catch (err: any) {
+          warmRetryAt.set(jid, Date.now() + WARM_RETRY_MS);
+          logger.warn({ jid, err: err?.message }, 'Could not start an RPC session ahead of time');
+        }
+      }
     } catch (err: any) {
-      lifeWarmRetryAt = Date.now() + LIFE_WARM_RETRY_MS;
-      logger.warn({ err: err?.message }, 'Could not start a Life RPC session ahead of time');
+      logger.warn({ err: err?.message }, 'Keeping RPC sessions warm failed');
     } finally {
-      lifeWarming = false;
+      warming = false;
     }
   })();
 }

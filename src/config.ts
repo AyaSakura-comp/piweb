@@ -423,6 +423,16 @@ export const config = {
   lifeRpcResident: envBool('LIFE_RPC_RESIDENT', true),
 
   /**
+   * Also keep a warm Pi RPC process ready for this many standard sessions on
+   * a Pi model (the most recently messaged in the last day; agy/Claude Code
+   * sessions have their own processes). Each idle Pi is ~190 MB. A warm
+   * standard session holds its lease as before and is recycled after
+   * RPC_IDLE_TIMEOUT_MS. 0 = only sessions used in the last RPC_IDLE_TIMEOUT_MS
+   * stay warm, as before.
+   */
+  rpcWarmSessions: envInt('RPC_WARM_SESSIONS', 3, { min: 0 }),
+
+  /**
    * Force every channel (including DMs and auto-threads) to require the
    * trigger prefix / @bot mention before pi responds. Overrides each
    * registered channel's per-channel `requiresTrigger` flag.

@@ -812,6 +812,45 @@ export function assertChannelHasNoActiveOperations(channelJid: string): void {
   if (operation) throw new Error('Session still has an active request or RPC owner during reset');
 }
 
+/** Live standard sessions with a message queued since `sinceIso`, most recent first. */
+export function recentlyMessagedStandardChannels(sinceIso: string, limit: number): string[] {
+  return (
+    db
+      .prepare(
+        `select q.channel_jid
+           from message_queue q
+           join channels c on c.jid = q.channel_jid and c.deleted_at is null and c.kind = 'standard'
+          where q.timestamp >= ?
+          group by q.channel_jid
+          order by max(q.rowid) desc
+          limit ?`,
+      )
+      .all(sinceIso, limit) as { channel_jid: string }[]
+  ).map((row) => row.channel_jid);
+}
+
+/**
+ * Someone other than the message worker owns this channel right now: a
+ * request or upload lease, or a control (`pi new`, compaction, stop …) that is
+ * pending or running. `ownLeaseId` = the channel's warm RPC process's own lease. Background work such as starting Life's warm Pi stands
+ * back so it never takes a lease those need to see absent.
+ */
+export function channelHasOtherOwners(channelJid: string, ownLeaseId = ''): boolean {
+  return Boolean(
+    db
+      .prepare(
+        `select 1 from channel_operations
+          where channel_jid = ? and id != ?
+            and coalesce(updated_at, created_at) >= datetime('now', '-1 hour')
+         union all
+         select 1 from control_queue
+          where channel_jid = ? and status in ('pending', 'processing')
+         limit 1`,
+      )
+      .get(channelJid, ownLeaseId, channelJid),
+  );
+}
+
 export function assertChannelHasNoProcessingMessages(channelJid: string): void {
   const processing = db
     .prepare(

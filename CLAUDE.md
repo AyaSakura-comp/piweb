@@ -581,6 +581,7 @@ and the container gets the same values from `~/src/piweb/.env` via compose.
 | `STREAM_THINKING`, `STREAM_TOOLS`, `MAX_EVENT_CHARS` | worker | what gets streamed                               |
 | `RPC_STEER`, `INTERRUPT_ON_NEW_MESSAGE`              | worker | mid-run steering / pre-emption                   |
 | `LIFE_RPC_RESIDENT`                                  | worker | keep a warm parked Pi for Life (default true)    |
+| `RPC_WARM_SESSIONS`                                  | worker | standard Pi sessions kept warm ahead of a message (default 3, ~190 MB each; 0 = off) |
 | `MAX_CONCURRENCY`, `POLL_INTERVAL_MS`                | worker | queue behaviour (poll default 100 ms)            |
 | `ARCHIVE_RETENTION_DAYS`                             | worker | archived session cleanup (default 30)            |
 | `PIWEB_HIDDEN_MODELS`                                | worker | comma-separated exact refs hidden from picker    |
@@ -1027,8 +1028,9 @@ Discord-flavoured dark theme, phone first, no framework and no build step —
   explicit override when set, else low, and Life always uses `PI_CWD`. Probe
   completion sends SIGTERM, escalates to SIGKILL after a bounded grace, and waits
   for child exit. One warm Life Pi process is kept parked (no lease) between
-  turns and started ahead of the first message (`keepLifeRpcWarm` in
-  `queue.ts`); see "Resident Life process" in `docs/life-mode.md`. Channel/settings management is rejected
+  turns and started ahead of the first message (`keepRpcWarm` in
+  `queue.ts`, which also keeps the `RPC_WARM_SESSIONS` most recent standard Pi
+  sessions warm); see "Resident Life process" in `docs/life-mode.md`. Channel/settings management is rejected
   server-side, with thinking level configurable through `pi thinking`; `pi stop` and
   the typed `pi new` command remain available. Life exposes the generation-bound `pi
   status` shortcut, thinking level picker, and **New Life session** as header actions;

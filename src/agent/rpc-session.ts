@@ -238,7 +238,10 @@ class RpcSession {
     });
   }
 
-  /** Start the process ahead of its first prompt, then park once Pi answers. */
+  /**
+   * Start the process ahead of its first prompt. Once Pi answers, Life parks
+   * it; a standard session keeps its lease and the ordinary idle timeout.
+   */
   async warm(timeoutMs = 30_000): Promise<void> {
     await this.ensureProc();
     let timer: NodeJS.Timeout | undefined;
@@ -257,8 +260,10 @@ class RpcSession {
       if (!this.pending) this.retireAndForget();
       throw new Error('Pi RPC process did not answer while starting');
     }
-    // A prompt that arrived meanwhile owns the lease now.
-    if (!this.pending && !this.isStreaming) this.park();
+    // A prompt that arrived meanwhile owns the process now.
+    if (this.pending || this.isStreaming) return;
+    if (this.isLife()) this.park();
+    else this.armIdleTimer();
   }
 
   matchesOptions(opts: RpcSessionOpts): boolean {
@@ -341,6 +346,11 @@ class RpcSession {
       });
     }, 1000);
     this.ownershipTimer.unref?.();
+  }
+
+  /** The durable lease this process holds right now, if any. */
+  get leaseId(): string | undefined {
+    return this.ownershipOperationId;
   }
 
   /** Revalidate before every reuse, not only on the heartbeat timer. */
@@ -1184,22 +1194,37 @@ export function parkRpcSession(folder: string): boolean {
 }
 
 /**
- * Have a parked process ready for this folder with these settings: 'warm' if
- * one already is, 'busy' if the current one is working, else start it.
+ * Have a process ready for this folder with these settings: 'warm' if one
+ * already is, 'busy' if the current one is working, 'replacing' if a stale one
+ * was retired (start on a later call), else start it.
  */
 export async function warmRpcSession(
   folder: string,
   opts: RpcSessionOpts,
-): Promise<'warm' | 'busy' | 'started'> {
+): Promise<'warm' | 'busy' | 'replacing' | 'started'> {
   if (!opts.model) opts = { ...opts, model: piDefaultModelRef() };
   const existing = sessions.get(keyFor(folder));
-  if (existing && !existing.isClosed) {
-    if (existing.isStreaming || existing.hasLiveSubagents || existing.isCompacting) return 'busy';
-    if (existing.isAlive && existing.matchesOptions(opts) && existing.stillOwned()) return 'warm';
+  if (existing) {
+    if (!existing.isClosed) {
+      if (existing.isStreaming || existing.hasLiveSubagents || existing.isCompacting) return 'busy';
+      if (existing.isAlive && existing.matchesOptions(opts) && existing.stillOwned()) return 'warm';
+    }
+    if (existing.isClosed || existing.isAlive || !existing.matchesOptions(opts)) {
+      // Replace it on a later call, never behind this await: the caller checks
+      // the channel is idle right before a start, and the lease is taken in
+      // that same synchronous step (a `pi new` control must not find one).
+      await closeRpcSession(folder);
+      return 'replacing';
+    }
   }
   const session = getRpcSession(folder, opts);
   await session.warm();
   return 'started';
+}
+
+/** The lease this folder's own RPC process holds (not someone else's). */
+export function rpcSessionLeaseId(folder: string): string | undefined {
+  return sessions.get(keyFor(folder))?.leaseId;
 }
 
 export function activeRpcSessionForBtw(folder: string): RpcSession | undefined {
