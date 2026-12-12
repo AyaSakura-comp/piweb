@@ -6,7 +6,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const originalEnv = { ...process.env };
 const tempDirs: string[] = [];
-const CONFIG_ENV_KEYS = ['DB_PATH', 'PI_BIN', 'PI_CWD', 'RPC_IDLE_TIMEOUT_MS', 'SESSIONS_DIR'];
+const CONFIG_ENV_KEYS = [
+  'DB_PATH',
+  'LIFE_RPC_RESIDENT',
+  'PI_BIN',
+  'PI_CWD',
+  'RPC_IDLE_TIMEOUT_MS',
+  'SESSIONS_DIR',
+];
 
 afterEach(async () => {
   const rpc = await import('../src/agent/rpc-session.js').catch(() => null);
@@ -126,13 +133,17 @@ rl.on('line', (line) => {
         expect(await compact).toEqual({ ok: success, error: success ? '' : 'compact failed' });
         if (kind === 'life') {
           await vi.waitFor(() => expect(leases()).toBe(0), { timeout: 2500 });
-          expect(session.isAlive).toBe(false);
+          // Resident Life keeps its process, parked without a lease.
+          expect(session.isAlive).toBe(true);
+          expect(session.isParked).toBe(true);
           db.archiveLifeSessionAndStartNew({
             archivedJid: 'web:after-compact',
             archivedName: 'After compact',
             expectedFolder: channel.folder,
           });
           expect(db.getChannel('web:after-compact')?.kind).toBe('standard');
+          // New Life took the folder's channel: the parked process exits.
+          await vi.waitFor(() => expect(session.isAlive).toBe(false), { timeout: 3000 });
         } else {
           await new Promise((done) => setTimeout(done, 1100));
           expect(leases()).toBe(1);
@@ -146,9 +157,14 @@ rl.on('line', (line) => {
     10000,
   );
 
-  it.each(['autonomous', 'children'] as const)(
-    'retires idle Life ownership after %s work without the ten-minute warm timeout',
-    async (mode) => {
+  it.each([
+    { mode: 'autonomous', resident: true },
+    { mode: 'children', resident: true },
+    { mode: 'autonomous', resident: false },
+    { mode: 'children', resident: false },
+  ] as const)(
+    'releases idle Life ownership after $mode work without the ten-minute warm timeout (resident=$resident)',
+    async ({ mode, resident }) => {
       const root = mkdtempSync(join(tmpdir(), 'piweb-life-late-retire-'));
       tempDirs.push(root);
       const dbPath = resolve(root, 'gateway.db');
@@ -187,6 +203,7 @@ rl.on('line', (line) => {
       process.env.PI_BIN = fakePi;
       process.env.PI_CWD = root;
       process.env.RPC_IDLE_TIMEOUT_MS = '600000';
+      process.env.LIFE_RPC_RESIDENT = String(resident);
       vi.resetModules();
       const db = await import('../src/db.js');
       const rpc = await import('../src/agent/rpc-session.js');
@@ -243,13 +260,15 @@ rl.on('line', (line) => {
             expect(sendResponse).toHaveBeenCalledWith(life.jid, 'late answer', expect.any(Object)),
           );
         await vi.waitFor(() => expect(leases()).toBe(0), { timeout: 2500 });
-        expect(session.isAlive).toBe(false);
+        // Resident: kept warm without a lease. Otherwise: retired.
+        expect(session.isAlive).toBe(resident);
         db.archiveLifeSessionAndStartNew({
           archivedJid: 'web:late-life',
           archivedName: 'Late Life',
           expectedFolder: life.folder,
         });
         expect(db.getChannel('web:late-life')?.kind).toBe('standard');
+        await vi.waitFor(() => expect(session.isAlive).toBe(false), { timeout: 3000 });
       } finally {
         releaseDelivery();
         await rpc.closeAllRpcSessions();

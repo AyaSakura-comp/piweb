@@ -386,9 +386,11 @@ while an exact JID/folder reuse receives a distinct namespace. Filesystem
 failures return pending rather than success and remain recoverable on startup. Warm idle
 RPC children hold and heartbeat the same durable generation lease as active
 requests, retain it until confirmed child exit, retire when deletion revokes it,
-and revalidate before every reuse. Standard RPC sessions remain warm; Life RPC
-sessions retire before delivering each completed turn so New/archive is never
-blocked by an idle child. Message and command routes acquire their generation
+and revalidate before every reuse. Standard RPC sessions remain warm; a Life RPC
+session parks before delivering each completed turn (process kept, lease
+released, retired within a second once New Life replaces its folder) so
+New/archive is never blocked by an idle child (`LIFE_RPC_RESIDENT`, see
+"Resident Life process" in `docs/life-mode.md`). Message and command routes acquire their generation
 lease before reading the request body. A durable batch receipt resolves
 concurrent completion, and DB ownership for the
 complete batch is removed in one transaction only after all pi session
@@ -578,7 +580,8 @@ and the container gets the same values from `~/src/piweb/.env` via compose.
 | `PI_BIN`, `PI_CWD`, `PI_MODEL`, `PI_THINKING`        | worker | pi invocation                                    |
 | `STREAM_THINKING`, `STREAM_TOOLS`, `MAX_EVENT_CHARS` | worker | what gets streamed                               |
 | `RPC_STEER`, `INTERRUPT_ON_NEW_MESSAGE`              | worker | mid-run steering / pre-emption                   |
-| `MAX_CONCURRENCY`, `POLL_INTERVAL_MS`                | worker | queue behaviour                                  |
+| `LIFE_RPC_RESIDENT`                                  | worker | keep a warm parked Pi for Life (default true)    |
+| `MAX_CONCURRENCY`, `POLL_INTERVAL_MS`                | worker | queue behaviour (poll default 100 ms)            |
 | `ARCHIVE_RETENTION_DAYS`                             | worker | archived session cleanup (default 30)            |
 | `PIWEB_HIDDEN_MODELS`                                | worker | comma-separated exact refs hidden from picker    |
 | `MAX_ATTACHMENT_BYTES`                               | worker | Discord upload cap (host config: 10 MB)          |
@@ -1018,10 +1021,14 @@ Discord-flavoured dark theme, phone first, no framework and no build step —
   action; any newer navigation must invalidate that preview ownership immediately.
 - **Life is not a managed session.** It is one protected `channels.kind='life'`
   row, omitted from standard/trash lists and restored on every idempotent entry.
-  Every turn probes `PI_BIN --mode rpc --no-session` for Pi's exact runtime
-  model/effective thinking, applying an explicit thinking override when set, and
-  always uses `PI_CWD`. Probe completion sends SIGTERM, escalates to SIGKILL after a
-  bounded grace, and waits for child exit. Channel/settings management is rejected
+  Its model comes from probing `PI_BIN --mode rpc --no-session` for Pi's exact
+  runtime default; the answer is cached until Pi's settings/models/auth files or
+  the Pi invocation change (`resolveLifeRuntimeDefaults`). Thinking is an
+  explicit override when set, else low, and Life always uses `PI_CWD`. Probe
+  completion sends SIGTERM, escalates to SIGKILL after a bounded grace, and waits
+  for child exit. One warm Life Pi process is kept parked (no lease) between
+  turns and started ahead of the first message (`keepLifeRpcWarm` in
+  `queue.ts`); see "Resident Life process" in `docs/life-mode.md`. Channel/settings management is rejected
   server-side, with thinking level configurable through `pi thinking`; `pi stop` and
   the typed `pi new` command remain available. Life exposes the generation-bound `pi
   status` shortcut, thinking level picker, and **New Life session** as header actions;

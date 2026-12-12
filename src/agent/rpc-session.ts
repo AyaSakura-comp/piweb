@@ -24,7 +24,13 @@ import { publishParent } from '../session/parent-publication.js';
 import { getTransport, type ChannelWriteFence } from '../transport/index.js';
 import { parseOutboxMarkers } from './outbox.js';
 import { config } from '../config.js';
-import { beginChannelOperation, finishChannelOperation, getChannel, touchChannelOperation } from '../db.js';
+import {
+  beginChannelOperation,
+  finishChannelOperation,
+  getChannel,
+  isChannelGenerationCurrent,
+  touchChannelOperation,
+} from '../db.js';
 import { logger } from '../logger.js';
 import { repairSessionForContinue, resolveChannelSessionDir } from '../session/path.js';
 import { formatStreamError, resolvePiSpawn } from './invoke.js';
@@ -89,6 +95,15 @@ class RpcSession {
   private subagentsLive = false;
   private compacting = false;
   private retireRequested = false;
+  /**
+   * Life keeps its process between turns but must not block New Life while
+   * idle: a parked session holds no durable lease, only watches that its
+   * channel generation is still current, and leases again before any work.
+   */
+  private parked = false;
+  private parkWatchTimer?: NodeJS.Timeout;
+  private ready?: Promise<void>;
+  private resolveReady?: () => void;
   private publication?: ReturnType<typeof publishParent>;
   private autonomousActive = false;
   private autonomousText = '';
@@ -125,6 +140,125 @@ class RpcSession {
 
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  get isParked(): boolean {
+    return this.parked && this.isAlive;
+  }
+
+  get isCompacting(): boolean {
+    return this.compacting;
+  }
+
+  private isLife(): boolean {
+    return Boolean(this.opts.channelJid && getChannel(this.opts.channelJid)?.kind === 'life');
+  }
+
+  /** The folder generation this process was started for still owns its channel. */
+  private generationCurrent(): boolean {
+    if (!this.opts.channelJid) return true;
+    try {
+      return isChannelGenerationCurrent(
+        this.opts.channelJid,
+        this.folder,
+        this.opts.channelStorageToken,
+        this.opts.channelOwnershipEpoch,
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /** Reusable as is: leased and current, or parked and its generation still current. */
+  stillOwned(): boolean {
+    return this.parked ? this.generationCurrent() : this.renewOwnership();
+  }
+
+  /**
+   * Life: keep the warm process but release the archive-blocking lease. Only
+   * a settled parent parks: no turn, compaction, live child or open request.
+   */
+  park(): boolean {
+    if (
+      this.parked ||
+      this.closed ||
+      this.retireRequested ||
+      !this.isAlive ||
+      !this.opts.channelJid ||
+      this.isStreaming ||
+      this.compacting ||
+      this.subagentsLive ||
+      this.pendingRequests.size > 0 ||
+      this.btwRequests.size > 0 ||
+      this.pendingConfirm
+    )
+      return false;
+    this.releaseOwnership();
+    this.parked = true;
+    this.parkWatchTimer = setInterval(() => {
+      if (!this.parked || this.generationCurrent()) return;
+      logger.info(
+        { folder: this.folder, jid: this.opts.channelJid },
+        'Parked RPC session no longer owns its channel — shutting down',
+      );
+      this.retireAndForget();
+    }, 1000);
+    this.parkWatchTimer.unref?.();
+    logger.info({ folder: this.folder }, 'Parked idle RPC session (warm, lease released)');
+    this.armIdleTimer();
+    return true;
+  }
+
+  /** Lease again before a parked process does anything. False = no longer ours. */
+  private unpark(): boolean {
+    if (!this.parked) return true;
+    this.clearParkWatch();
+    this.parked = false;
+    try {
+      this.acquireOwnership();
+    } catch {
+      return false;
+    }
+    // Whatever leased it (a prompt clears this at once) hands it back to the
+    // ordinary Life grace, which parks it again when the work settles.
+    this.armIdleTimer();
+    return true;
+  }
+
+  private clearParkWatch(): void {
+    if (this.parkWatchTimer) {
+      clearInterval(this.parkWatchTimer);
+      this.parkWatchTimer = undefined;
+    }
+  }
+
+  private retireAndForget(): void {
+    void retireSession(this).then(() => {
+      if (sessions.get(keyFor(this.folder)) === this) sessions.delete(keyFor(this.folder));
+    });
+  }
+
+  /** Start the process ahead of its first prompt, then park once Pi answers. */
+  async warm(timeoutMs = 30_000): Promise<void> {
+    await this.ensureProc();
+    let timer: NodeJS.Timeout | undefined;
+    const answered = await Promise.race([
+      (this.ready ?? Promise.resolve()).then(() => true),
+      new Promise<boolean>((done) => {
+        timer = setTimeout(() => done(false), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (!this.isAlive) throw new Error('Pi RPC process exited while starting');
+    if (!answered) {
+      // A prompt that arrived meanwhile keeps the process; otherwise do not
+      // leave a Pi that never answered waiting for the next message.
+      if (!this.pending) this.retireAndForget();
+      throw new Error('Pi RPC process did not answer while starting');
+    }
+    // A prompt that arrived meanwhile owns the lease now.
+    if (!this.pending && !this.isStreaming) this.park();
   }
 
   matchesOptions(opts: RpcSessionOpts): boolean {
@@ -245,7 +379,7 @@ class RpcSession {
     if (this.closingPromise) await this.closingPromise;
     if (this.closed) throw new Error('RPC session closed before process start');
     if (this.isAlive) {
-      if (this.renewOwnership()) return;
+      if (this.parked ? this.unpark() : this.renewOwnership()) return;
       await retireSession(this);
       throw new Error('RPC session channel ownership changed before reuse');
     }
@@ -291,6 +425,9 @@ class RpcSession {
       this.proc = proc;
       this.procExit = new Promise<void>((resolveExit) => {
         this.resolveProcExit = resolveExit;
+      });
+      this.ready = new Promise<void>((resolveReady) => {
+        this.resolveReady = resolveReady;
       });
       this.stdoutBuf = '';
       this.streaming = false;
@@ -419,6 +556,7 @@ class RpcSession {
         pendingRequest.resolve(event);
         return;
       }
+      if (event.id === 'piweb-current-parent') this.resolveReady?.();
       if (
         event.id === 'piweb-current-parent' &&
         event.success &&
@@ -438,6 +576,15 @@ class RpcSession {
       return;
     }
 
+    // An extension may start a turn on its own. A parked process leases again
+    // first; if its generation is gone (New Life), it must not keep working.
+    if (this.parked && (event.type === 'agent_start' || event.type === 'turn_start')) {
+      if (!this.unpark()) {
+        logger.warn({ folder: this.folder }, 'Parked RPC session started work after losing its channel');
+        this.retireAndForget();
+        return;
+      }
+    }
     if (event.type === 'agent_start' || event.type === 'agent_settled')
       this.send({ type: 'get_state', id: 'piweb-current-parent' });
     const turn = this.pending?.proc === this.proc ? this.pending : undefined;
@@ -589,6 +736,10 @@ class RpcSession {
     this.publication = undefined;
     this.proc = undefined;
     this.streaming = false;
+    this.parked = false;
+    this.clearParkWatch();
+    this.resolveReady?.();
+    this.resolveReady = undefined;
     this.clearIdleTimer();
     if (this.killTimer) {
       clearTimeout(this.killTimer);
@@ -698,6 +849,11 @@ class RpcSession {
   async compact(customInstructions?: string): Promise<any> {
     if (this.isStreaming)
       throw new Error('Wait for the current Pi turn to finish before compacting.');
+    if (this.parked && !this.unpark()) {
+      this.retireAndForget();
+      throw new Error('RPC session channel ownership changed before compaction');
+    }
+    this.clearIdleTimer();
     this.compacting = true;
     try {
       const response = await this.request({
@@ -710,8 +866,7 @@ class RpcSession {
       this.compacting = false;
       // Compaction may outlast Life's retirement grace, consuming its check.
       // Re-arm on success or failure; streaming/children/delivery still gate it.
-      if (this.isAlive && this.opts.channelJid && getChannel(this.opts.channelJid)?.kind === 'life')
-        this.armIdleTimer();
+      if (this.isAlive && this.isLife()) this.armIdleTimer();
     }
   }
 
@@ -752,8 +907,23 @@ class RpcSession {
   private armIdleTimer(): void {
     this.clearIdleTimer();
     if (this.retireRequested) return this.retireIfRequested();
-    const life = Boolean(this.opts.channelJid && getChannel(this.opts.channelJid)?.kind === 'life');
+    const life = this.isLife();
+    const resident = life && config.lifeRpcResident;
+    if (this.parked) {
+      // Parked Life: recycle after the standard idle time; the queue starts a
+      // fresh one, which also picks up a rebuilt Pi.
+      this.idleTimer = setTimeout(() => {
+        if (!this.parked || this.isStreaming) return;
+        logger.info({ folder: this.folder }, 'Parked RPC session idle timeout — recycling');
+        this.retireAndForget();
+      }, config.rpcIdleTimeoutMs);
+      this.idleTimer.unref?.();
+      return;
+    }
     const retireIfIdle = () => {
+      // An earlier grace's check may already have parked or closed it: each
+      // re-arm leaves its own queueDelivery continuation behind.
+      if (this.parked || this.closed) return;
       if (this.isAlive && !this.isStreaming && !this.compacting) {
         if (this.subagentsLive) {
           // Life will re-arm when its child widget becomes terminal. Standard
@@ -761,12 +931,10 @@ class RpcSession {
           if (!life) this.armIdleTimer();
           return;
         }
+        // Resident Life keeps the process and only releases its lease.
+        if (resident && this.park()) return;
         logger.info({ folder: this.folder }, 'RPC session idle timeout — shutting down');
-        void retireSession(this).then(() => {
-          if (sessions.get(keyFor(this.folder)) === this) {
-            sessions.delete(keyFor(this.folder));
-          }
-        });
+        this.retireAndForget();
       }
     };
     this.idleTimer = setTimeout(() => {
@@ -915,6 +1083,7 @@ class RpcSession {
   close(): Promise<void> {
     this.closed = true;
     this.clearIdleTimer();
+    this.clearParkWatch();
     if (this.closingPromise) return this.closingPromise;
     const proc = this.proc;
     if (!proc) {
@@ -992,7 +1161,7 @@ export function getRpcSession(folder: string, opts: RpcSessionOpts): RpcSession 
     session &&
     (session.isClosed ||
       !session.matchesOptions(opts) ||
-      (session.isAlive && !session.renewOwnership()))
+      (session.isAlive && !session.stillOwned()))
   ) {
     startBarrier = retireSession(session);
     sessions.delete(key);
@@ -1003,6 +1172,34 @@ export function getRpcSession(folder: string, opts: RpcSessionOpts): RpcSession 
     sessions.set(key, session);
   }
   return session;
+}
+
+/**
+ * Life after a turn: keep the process, release its lease now so New Life is
+ * not blocked. False when there is nothing settled to park (no live process,
+ * a follow-up or children still running), and the caller decides.
+ */
+export function parkRpcSession(folder: string): boolean {
+  return sessions.get(keyFor(folder))?.park() ?? false;
+}
+
+/**
+ * Have a parked process ready for this folder with these settings: 'warm' if
+ * one already is, 'busy' if the current one is working, else start it.
+ */
+export async function warmRpcSession(
+  folder: string,
+  opts: RpcSessionOpts,
+): Promise<'warm' | 'busy' | 'started'> {
+  if (!opts.model) opts = { ...opts, model: piDefaultModelRef() };
+  const existing = sessions.get(keyFor(folder));
+  if (existing && !existing.isClosed) {
+    if (existing.isStreaming || existing.hasLiveSubagents || existing.isCompacting) return 'busy';
+    if (existing.isAlive && existing.matchesOptions(opts) && existing.stillOwned()) return 'warm';
+  }
+  const session = getRpcSession(folder, opts);
+  await session.warm();
+  return 'started';
 }
 
 export function activeRpcSessionForBtw(folder: string): RpcSession | undefined {
@@ -1101,7 +1298,7 @@ export async function sweepRpcSessionOwnership(): Promise<number> {
   const retirements: Promise<void>[] = [];
   let closed = 0;
   for (const [key, session] of sessions) {
-    if (!session.isAlive || session.renewOwnership()) continue;
+    if (!session.isAlive || session.stillOwned()) continue;
     sessions.delete(key);
     retirements.push(retireSession(session));
     closed += 1;

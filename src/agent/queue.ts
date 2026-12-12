@@ -42,6 +42,8 @@ import {
   rpcSessionHasPendingConfirm,
   answerRpcConfirm,
   retireRpcSessionWhenSettled,
+  parkRpcSession,
+  warmRpcSession,
 } from './rpc-session.js';
 import { parseOutboxMarkers } from './outbox.js';
 import { getTransport } from '../transport/index.js';
@@ -49,6 +51,7 @@ import { computeEffectiveChannelSettings } from './channel-settings.js';
 import { harnessForModel, prepareCrossHarnessHandoff } from './harness-handoff.js';
 import { prepareSecretHandoff } from './secret-handoff.js';
 import { redactDeep } from '../secrets.js';
+import type { RegisteredChannel } from '../types.js';
 
 /** Channels currently being processed (per-channel serial lock) */
 const activeChannels = new Set<string>();
@@ -272,11 +275,63 @@ function poll(): void {
     answerPendingConfirms();
     interruptSupersededRuns();
     dispatch();
+    keepLifeRpcWarm();
   } catch (err: any) {
     logger.error({ err: err.message }, 'Poll error');
   } finally {
     schedulePoll();
   }
+}
+
+const LIFE_WARM_CHECK_MS = 2_000;
+const LIFE_WARM_RETRY_MS = 60_000;
+let lifeWarmCheckedAt = 0;
+let lifeWarmRetryAt = 0;
+let lifeWarming = false;
+
+/**
+ * Resident Life: keep a parked Pi RPC process ready for the current Life
+ * folder, so a Life message skips Pi's start-up. Runs only while Life has no
+ * work; a new folder (New Life), changed settings or a recycled process are
+ * picked up within a couple of seconds. A start that fails waits a minute.
+ */
+function keepLifeRpcWarm(): void {
+  if (!config.rpcSteer || !config.lifeRpcResident || lifeWarming) return;
+  const now = Date.now();
+  if (now - lifeWarmCheckedAt < LIFE_WARM_CHECK_MS || now < lifeWarmRetryAt) return;
+  lifeWarmCheckedAt = now;
+  const idle = (): RegisteredChannel | undefined => {
+    const life = getChannel('web:life');
+    if (!running || !life || life.kind !== 'life' || life.deletedAt) return undefined;
+    if (activeChannels.has(life.jid) || peekNextMessage(life.jid)) return undefined;
+    return life;
+  };
+  const life = idle();
+  if (!life) return;
+  lifeWarming = true;
+  void (async () => {
+    try {
+      const effective = await computeEffectiveChannelSettings(life);
+      if (isAgyModelRef(effective.rawModelRef) || isClaudeTmuxModelRef(effective.rawModelRef)) return;
+      // Settings resolution may take a Pi probe; a message may have come in.
+      const current = idle();
+      if (!current || current.folder !== life.folder) return;
+      const state = await warmRpcSession(life.folder, {
+        channelJid: life.jid,
+        channelStorageToken: life.storageToken,
+        channelOwnershipEpoch: life.ownershipEpoch,
+        model: effective.rawModelRef || undefined,
+        thinking: effective.hasManagedThinking ? effective.effectiveThinking : undefined,
+        cwd: effective.effectiveCwd,
+      });
+      if (state === 'started') logger.info({ folder: life.folder }, 'Life RPC session ready ahead of its next message');
+    } catch (err: any) {
+      lifeWarmRetryAt = Date.now() + LIFE_WARM_RETRY_MS;
+      logger.warn({ err: err?.message }, 'Could not start a Life RPC session ahead of time');
+    } finally {
+      lifeWarming = false;
+    }
+  })();
 }
 
 function dispatch(): void {
@@ -592,14 +647,16 @@ async function processMessage(
           })
         ).prompt(prompt, onEvent, delivered);
       } finally {
-        // Life folders are archive generations. A warm idle RPC would keep its
-        // durable lease until the generic timeout and make New Life appear
-        // busy after a completed turn. Standard sessions intentionally remain
-        // warm; Life retires and confirms child exit before response delivery.
+        // Life folders are archive generations. An idle RPC holding its
+        // durable lease would make New Life appear busy after a completed
+        // turn, so before response delivery Life either parks (keeps the warm
+        // process, releases the lease; LIFE_RPC_RESIDENT) or retires and
+        // confirms child exit. Standard sessions intentionally remain warm.
         if (
           channel.kind === 'life' &&
           !rpcSessionHasLiveSubagents(channel.folder) &&
-          !rpcSessionIsStreaming(channel.folder)
+          !rpcSessionIsStreaming(channel.folder) &&
+          !(config.lifeRpcResident && parkRpcSession(channel.folder))
         )
           await closeRpcSession(channel.folder);
       }

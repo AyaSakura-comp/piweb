@@ -248,7 +248,7 @@ export function buildConfigFile(options: {
     `TRIGGER_NAME=${options.triggerName}`,
     'MAX_CONCURRENCY=3',
     'MAX_SCHEDULED_CONCURRENCY=1',
-    'POLL_INTERVAL_MS=1000',
+    'POLL_INTERVAL_MS=100',
     'SHUTDOWN_TIMEOUT_MS=15000',
     'AUTO_REGISTER_DMS=true',
     `CHANNEL_POLICY=${options.channelPolicy ?? 'open'}`,

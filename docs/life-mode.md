@@ -232,11 +232,13 @@ sequenceDiagram
     Web->>DB: Insert pending message_queue row
     Web-->>UI: 200 OK
     Worker->>DB: Claim next web:life message
-    Worker->>Probe: --mode rpc --no-session + get_state
-    Note over Worker,Probe: Same PI_BIN, PI_CWD, PI_MODEL, PI_THINKING,<br/>extra flags, environment, trust hooks, providers, and auth
-    Probe-->>Worker: Exact provider/model
+    opt No cached answer for Pi's current settings files
+        Worker->>Probe: --mode rpc --no-session + get_state
+        Note over Worker,Probe: Same PI_BIN, PI_CWD, PI_MODEL, PI_THINKING,<br/>extra flags, environment, trust hooks, providers, and auth
+        Probe-->>Worker: Exact provider/model
+    end
     Note over Worker: Thinking = override or low,<br/>clamped to the model
-    Worker->>Pi: Continue with explicit model, thinking, and PI_CWD
+    Worker->>Pi: Prompt the parked warm process (lease it again),<br/>or start one with explicit model, thinking, and PI_CWD
     loop Thinking, tool, result, and final events
         Pi-->>Worker: Structured event
         Worker->>DB: Append web_event
@@ -244,6 +246,15 @@ sequenceDiagram
     end
     Worker->>DB: Mark queue row done
 ```
+
+The worker keeps the probe's answer (`resolveLifeRuntimeDefaults`) while the
+Pi invocation (`PI_BIN`, `PI_MODEL`, `PI_THINKING`, extra flags, `PI_CWD`) and
+Pi's `settings.json`, `models.json` and `auth.json` (mtime + size) are
+unchanged, so a Life turn normally starts no probe; a probe starts a whole Pi
+(~0.7 s). Any change to those makes the next turn probe again before it starts
+(switch-qwen-model is picked up at once). An answer older than ten minutes is
+used once more while a background probe refreshes it; a failed refresh drops it,
+so the next turn probes and fails closed itself.
 
 The probe sends no prompt and creates no conversation history. It has a
 15-second timeout and follows the turn's abort signal. Success, timeout, abort,
@@ -262,13 +273,49 @@ one-shot additions instead of continuing from a stale branch.
 A finished queue row or a cleared UI busy indicator alone does not prove that
 Life is safe to rotate: the RPC process can still own a durable lease while an
 autonomous follow-up or asynchronous child is active. After work settles, Life
-uses a roughly one-second retirement grace instead of the standard warm-session
-idle timeout. Retirement waits for the queue's response/typing cleanup and
-rechecks streaming, compaction and child ownership; the last child-widget clear
-re-arms the check even when no further `agent_settled` event arrives. Manual
-compaction success or failure also re-arms Life retirement, since a long
-compaction can consume the earlier check. Standard sessions retain their
-configured warm-session policy.
+uses a roughly one-second grace instead of the standard warm-session idle
+timeout. The grace waits for the queue's response/typing cleanup and rechecks
+streaming, compaction and child ownership; the last child-widget clear re-arms
+the check even when no further `agent_settled` event arrives. Manual compaction
+success or failure also re-arms it, since a long compaction can consume the
+earlier check. Standard sessions retain their configured warm-session policy.
+
+### Resident Life process (`LIFE_RPC_RESIDENT`, default on)
+
+Starting Pi costs about 1.2 s (module load, extensions, the extension
+fingerprint), and the default probe another 0.7 s, so Life keeps one warm Pi
+RPC process for its current folder instead of starting one per turn:
+
+- **Parked between turns.** Where Life used to retire its process (right after
+  a turn settles, and after the grace above), it now *parks* it
+  (`RpcSession.park()`): the process stays, its durable channel lease is
+  released, so New Life is never blocked by an idle Life. A parked process
+  only watches, once a second, that its channel generation is still current
+  (`isChannelGenerationCurrent`).
+- **Leased again before any work.** A prompt, a compaction, or a turn an
+  extension starts on its own first takes a new lease
+  (`beginChannelOperation`); if that fails the process is retired instead of
+  working. The idle grace parks it again afterwards.
+- **Retired when its folder is replaced.** After New Life commits, the watch
+  sees `web:life` pointing at another folder (or the archive quarantine) and
+  retires the parked process within about a second. The archived conversation
+  keeps its folder; its next message starts its own process.
+- **Started ahead of time.** While Life has no queued or running work, the
+  queue loop (`keepLifeRpcWarm`, every 2 s) makes sure a parked process exists
+  for the current Life folder with the current model/thinking
+  (`warmRpcSession`): after worker start, after New Life, after a settings
+  change (the old process is retired, a new one started), and after the parked
+  process is recycled. Starting holds the lease for the ~1.2 s Pi needs to
+  answer `get_state`; a start that fails waits a minute before the next try.
+- **Recycled.** A process parked for `RPC_IDLE_TIMEOUT_MS` (10 min) is retired
+  and a fresh one started, so a rebuilt Pi or a changed extension is picked up
+  as for standard sessions.
+- Stop still retires the Life parent once Pi settles (`retireWhenSettled`); the
+  queue loop starts a new one afterwards.
+
+Measured end to end on an isolated worker with a fake model (8 messages each,
+2026-12-12): enqueue → model request median 2.14 s before, 0.054 s resident.
+`LIFE_RPC_RESIDENT=false` restores a fresh process for every Life turn.
 
 `test/rpc-session-ownership.test.ts` verifies both autonomous follow-ups and
 children: New stays blocked until delivery is released, then the RPC exits,
@@ -420,7 +467,8 @@ shared composer cannot retain Life as an invisible destination.
 | Schema, migration, singleton transaction | `src/db.ts` |
 | Channel discriminator and thinking levels | `src/types.ts` |
 | Authenticated endpoint and management guards | `src/web/server.ts` |
-| Exact Pi runtime-default probe | `src/agent/channel-settings.ts` |
+| Exact Pi runtime-default probe (cached) | `src/agent/channel-settings.ts` |
+| Resident Life process: park, lease again, start ahead | `src/agent/rpc-session.ts`, `keepLifeRpcWarm` in `src/agent/queue.ts` |
 | Per-turn dispatch, RPC/one-shot continuity | `src/agent/queue.ts`, `src/agent/rpc-session.ts` |
 | Gesture, mode state, navigation ownership | `public/app.js` |
 | Life chrome and edge affordance | `public/index.html`, `public/app.css` |

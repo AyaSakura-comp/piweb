@@ -1,0 +1,5 @@
+{
+  "name": "piweb-pi-extensions",
+  "private": true,
+  "description": "Pi extensions piweb passes with --extension. This file marks the package root: without it Pi hashes the whole piweb checkout (artifacts included) for its extension fingerprint on every start and every prompt."
+}

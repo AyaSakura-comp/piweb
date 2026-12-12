@@ -1,6 +1,7 @@
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -56,6 +57,8 @@ const ENV_KEYS = [
   'LIFE_PROBE_ARGS_PATH',
   'LIFE_PROBE_PID_PATH',
   'LIFE_PROBE_TERM_PATH',
+  'LIFE_PROBE_STARTS_PATH',
+  'PI_CODING_AGENT_DIR',
 ];
 
 afterEach(async () => {
@@ -332,5 +335,61 @@ process.stdin.on('data', (chunk) => {
       jid: 'web:life',
       folder: 'web_life',
     });
+  });
+  it('reuses the probe answer until Pi\'s settings change', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'piweb-life-probe-cache-'));
+    tempDirs.push(tempDir);
+    const fakePi = join(tempDir, 'fake-pi.mjs');
+    const startsPath = join(tempDir, 'starts.log');
+    const agentDir = join(tempDir, 'agent');
+    mkdirSync(agentDir);
+    writeFileSync(join(agentDir, 'settings.json'), '{"defaultModel":"a"}');
+    writeFileSync(
+      fakePi,
+      `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+appendFileSync(process.env.LIFE_PROBE_STARTS_PATH, 'start\\n');
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  for (const line of chunk.trim().split('\\n')) {
+    const request = JSON.parse(line);
+    if (request.type === 'get_state') {
+      console.log(JSON.stringify({
+        id: request.id, type: 'response', command: 'get_state', success: true,
+        data: { model: { provider: 'fake', id: 'default' }, thinkingLevel: 'low' }
+      }));
+    }
+  }
+});
+`,
+    );
+    chmodSync(fakePi, 0o755);
+    Object.assign(process.env, {
+      PI_BIN: fakePi,
+      PI_CWD: tempDir,
+      PI_MODEL: ' ',
+      PI_THINKING: ' ',
+      PIDG_CONFIG: join(tempDir, 'missing-config.env'),
+      LIFE_PROBE_STARTS_PATH: startsPath,
+      PI_CODING_AGENT_DIR: agentDir,
+    });
+    vi.resetModules();
+    const { resolveLifeRuntimeDefaults } = await import('../src/agent/channel-settings.js');
+    const starts = () => readFileSync(startsPath, 'utf8').trim().split('\n').length;
+    const expected = { modelRef: 'fake/default', thinking: 'low' };
+
+    await expect(resolveLifeRuntimeDefaults(lifeChannel)).resolves.toEqual(expected);
+    await expect(resolveLifeRuntimeDefaults(lifeChannel)).resolves.toEqual(expected);
+    expect(starts()).toBe(1);
+
+    // A changed settings.json (e.g. switch-qwen-model) probes again.
+    writeFileSync(join(agentDir, 'settings.json'), '{"defaultModel":"changed"}');
+    await expect(resolveLifeRuntimeDefaults(lifeChannel)).resolves.toEqual(expected);
+    expect(starts()).toBe(2);
+    await resolveLifeRuntimeDefaults(lifeChannel);
+    expect(starts()).toBe(2);
+
+    await resolveLifeRuntimeDefaults(lifeChannel, { forceRefresh: true });
+    expect(starts()).toBe(3);
   });
 });

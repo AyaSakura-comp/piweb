@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import { statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { config } from '../config.js';
 import {
   isThinkingLevel,
@@ -198,6 +201,83 @@ export async function probePiRuntimeDefaults(
   });
 }
 
+/** A probe result older than this is still used, but refreshed in the background. */
+const LIFE_DEFAULTS_REFRESH_MS = 10 * 60_000;
+
+let lifeDefaultsCache: { key: string; value: PiRuntimeDefaults; at: number } | undefined;
+let lifeDefaultsRefreshing = false;
+
+/**
+ * What a probe's answer depends on that piweb can see: the Pi invocation and
+ * Pi's own settings, model and sign-in files (mtime + size). Any change makes
+ * the next Life turn probe again before it starts.
+ */
+function lifeDefaultsKey(): string {
+  const dir = process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent');
+  const stamp = (name: string): string => {
+    try {
+      const stats = statSync(join(dir, name));
+      return `${stats.mtimeMs}:${stats.size}`;
+    } catch {
+      return '-';
+    }
+  };
+  return JSON.stringify([
+    config.piBin,
+    config.piModel,
+    config.piThinking,
+    config.piExtraFlags,
+    config.piCwd,
+    dir,
+    stamp('settings.json'),
+    stamp('models.json'),
+    stamp('auth.json'),
+  ]);
+}
+
+/** Test hook: forget the cached Life defaults. */
+export function clearLifeRuntimeDefaultsCache(): void {
+  lifeDefaultsCache = undefined;
+}
+
+/**
+ * Pi's runtime defaults for Life without a probe on every turn: the last
+ * answer is reused while the files and settings it came from are unchanged
+ * (a probe starts a whole Pi, ~0.7 s). After LIFE_DEFAULTS_REFRESH_MS it is
+ * still used once more while a background probe refreshes it, so an extension
+ * that changes Pi's defaults on its own is noticed within minutes.
+ */
+export async function resolveLifeRuntimeDefaults(
+  channel: Pick<RegisteredChannel, 'jid' | 'folder'>,
+  options: { signal?: AbortSignal; forceRefresh?: boolean } = {},
+): Promise<PiRuntimeDefaults> {
+  const key = lifeDefaultsKey();
+  const cached = lifeDefaultsCache;
+  if (!options.forceRefresh && cached?.key === key) {
+    if (Date.now() - cached.at >= LIFE_DEFAULTS_REFRESH_MS && !lifeDefaultsRefreshing) {
+      lifeDefaultsRefreshing = true;
+      void probePiRuntimeDefaults(channel)
+        .then((value) => {
+          if (lifeDefaultsCache?.key === key) lifeDefaultsCache = { key, value, at: Date.now() };
+        })
+        .catch(() => {
+          // A failed refresh drops the stale answer: the next turn probes and
+          // fails closed itself instead of reusing what Pi no longer offers.
+          if (lifeDefaultsCache?.key === key) lifeDefaultsCache = undefined;
+        })
+        .finally(() => {
+          lifeDefaultsRefreshing = false;
+        });
+    }
+    return cached.value;
+  }
+  const value = await probePiRuntimeDefaults(channel, { signal: options.signal });
+  // Keyed by the files as they were before the probe: one that changed while
+  // it ran makes the next turn probe again.
+  lifeDefaultsCache = { key, value, at: Date.now() };
+  return value;
+}
+
 export const LIFE_DEFAULT_THINKING: ThinkingLevel = 'low';
 
 /**
@@ -262,7 +342,10 @@ export async function computeEffectiveChannelSettings(
   const lifeDefaults =
     channel.kind === 'life' && !configuredModel
       ? (options.lifeDefaults ??
-        (await probePiRuntimeDefaults(channel, { signal: options.signal })))
+        (await resolveLifeRuntimeDefaults(channel, {
+          signal: options.signal,
+          forceRefresh: options.forceRefresh,
+        })))
       : undefined;
 
   const rawModelRef = configuredModel || lifeDefaults?.modelRef || '';

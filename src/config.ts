@@ -363,8 +363,12 @@ export const config = {
   /** Max scheduled tasks enqueued per scheduler tick */
   maxScheduledConcurrency: envInt('MAX_SCHEDULED_CONCURRENCY', 1, { min: 1 }),
 
-  /** Poll interval for message queue (ms) */
-  pollInterval: envInt('POLL_INTERVAL_MS', 1000, { min: 1 }),
+  /**
+   * Poll interval for message queue (ms). The web tier only writes a row, so
+   * this is how long a sent message can wait before the worker sees it; one
+   * poll is three indexed queries (~4 µs), so a short interval costs nothing.
+   */
+  pollInterval: envInt('POLL_INTERVAL_MS', 100, { min: 1 }),
 
   /** Graceful shutdown timeout before aborting in-flight tasks (ms) */
   shutdownTimeoutMs: envInt('SHUTDOWN_TIMEOUT_MS', 15_000, { min: 0 }),
@@ -408,6 +412,15 @@ export const config = {
    * memory. The next message respawns it (pi --continue reloads the session).
    */
   rpcIdleTimeoutMs: envInt('RPC_IDLE_TIMEOUT_MS', 600000),
+
+  /**
+   * Keep a warm Pi RPC process for Life (with RPC_STEER): started ahead of the
+   * first message and kept between turns. When idle it releases its channel
+   * lease (so New Life is not blocked) and exits once New Life replaces its
+   * folder. After RPC_IDLE_TIMEOUT_MS idle it is recycled and started again.
+   * False restores the old behavior: a fresh Pi process for every Life turn.
+   */
+  lifeRpcResident: envBool('LIFE_RPC_RESIDENT', true),
 
   /**
    * Force every channel (including DMs and auto-threads) to require the
