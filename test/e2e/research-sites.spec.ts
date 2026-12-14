@@ -2,7 +2,7 @@ import { expect, test, type Page } from 'playwright/test';
 
 // 2026-12-14 「research 這邊…他在爬過的網站都做一個類似動畫，就有點像是飄過去…讓人家知道說他其實
 // 已經正在爬這麼多網站」: research's progress rows are the sites it is reading. Only the newest row of
-// a run is drawn, as one line: new sites come in from the right and push the earlier ones left.
+// a run is drawn, as one line: while the run is watched it drifts left in a loop, so every site passes by.
 const PAGE = `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/app.css"></head>
@@ -51,7 +51,7 @@ const shown = (page: import('playwright/test').Page) => page.locator('.research-
 const lefts = (page: import('playwright/test').Page) =>
   shown(page).evaluate((rowNode) => {
     const frame = rowNode.querySelector('.research-sites-window')!.getBoundingClientRect();
-    return [...rowNode.querySelectorAll('.research-site')].map((s) => Math.round(s.getBoundingClientRect().left - frame.left));
+    return [...rowNode.querySelectorAll('.research-site:not(.copy)')].map((s) => Math.round(s.getBoundingClientRect().left - frame.left));
   });
 
 test.use({ viewport: { width: 390, height: 844 } });
@@ -74,28 +74,34 @@ test('only the newest row of a run is drawn, with its count and every site', asy
   await expect(page.locator('.research-sites')).toHaveCount(3);
   await expect(shown(page)).toHaveCount(1);
   await expect(shown(page).locator('.research-sites-count')).toHaveText('🌐 讀網站 2/5 · 搜尋 3/4');
-  await expect(shown(page).locator('.research-site')).toHaveText(HOSTS.slice(0, 5));
-  await expect(shown(page).locator('.research-site.ok')).toHaveCount(2);
-  await expect(shown(page).locator('.research-site.loading')).toHaveCount(3);
+  await expect(shown(page).locator('.research-site:not(.copy)')).toHaveText(HOSTS.slice(0, 5));
+  await expect(shown(page).locator('.research-site.ok:not(.copy)')).toHaveCount(2);
+  await expect(shown(page).locator('.research-site.loading:not(.copy)')).toHaveCount(3);
 
   await add(page, row(5, 5, { searches: '4/4', done: true, failed: [3] }));
   await expect(shown(page).locator('.research-sites-count')).toHaveText('🌐 讀了 4 個網站 · 4 個搜尋（1 個沒讀到）');
   await expect(shown(page).locator('.research-site.failed')).toHaveText(['tokyocheapo.com']);
+  // The last row stands still, from the first site.
+  await expect(shown(page)).not.toHaveClass(/drifting/);
+  await expect(shown(page).locator('.research-site.copy')).toHaveCount(0);
+  await expect.poll(async () => (await lefts(page))[0]).toBe(0);
   // A row is not an `.event`: the running-tool clock reads the last .event as "finished".
   await expect(page.locator('.event')).toHaveCount(1);
 });
 
-test('a line that does not fit keeps the newest sites in view and never widens the page', async ({ page }, info) => {
+test('a still line that does not fit fades out at the right and never widens the page', async ({ page }, info) => {
   await add(page, row(3, 0), { live: false });
   expect((await lefts(page))[0]).toBe(0);
   await expect(shown(page)).not.toHaveClass(/overflowing/);
 
   await add(page, row(15, 9), { live: false });
   await expect(shown(page)).toHaveClass(/overflowing/);
+  await expect(shown(page)).not.toHaveClass(/drifting/);
+  expect((await lefts(page))[0]).toBe(0);
   const box = await shown(page).locator('.research-sites-window').boundingBox();
   const last = await shown(page).locator('.research-site').last().boundingBox();
-  expect(Math.abs(last!.x + last!.width - (box!.x + box!.width))).toBeLessThan(1.5);
-  expect((await lefts(page))[0]).toBeLessThan(0);
+  expect(last!.x).toBeGreaterThan(box!.x + box!.width);
+  expect(await shown(page).locator('.research-sites-window').evaluate((n) => getComputedStyle(n).maskImage || getComputedStyle(n).webkitMaskImage)).toContain('linear-gradient');
   expect(await page.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth)).toBe(true);
   expect(box!.height).toBeLessThan(24);
 
@@ -105,55 +111,79 @@ test('a line that does not fit keeps the newest sites in view and never widens t
   }
 });
 
-test('new sites come in from the right and push the earlier ones left', async ({ page }) => {
-  await add(page, row(6, 0), { live: true });
-  await page.waitForTimeout(900);
-  const settled = await lefts(page);
-
-  // The row is added and sampled every frame in one step: the earlier sites start where
-  // they stood and move left only.
-  const frames: number[][] = await page.evaluate(
-    (content) =>
-      new Promise((resolve) => {
-        (window as any).__row(content, { live: true });
-        const out: number[][] = [];
+/** Adds a row, then every frame for `ms`: the left edge of the first site and of its copy, and the time. */
+const sample = (page: import('playwright/test').Page, content: string, ms: number) =>
+  page.evaluate(
+    ([c, duration]) =>
+      new Promise<Array<{ t: number; first: number; copy: number | null }>>((resolve) => {
+        (window as any).__row(c, { live: true });
+        const out: Array<{ t: number; first: number; copy: number | null }> = [];
         const started = performance.now();
         const tick = () => {
           const rowNode = [...document.querySelectorAll('.research-sites')].at(-1)!;
           const frame = rowNode.querySelector('.research-sites-window')!.getBoundingClientRect();
-          out.push([...rowNode.querySelectorAll('.research-site')].map((s) => s.getBoundingClientRect().left - frame.left));
-          if (performance.now() - started < 1100) requestAnimationFrame(tick);
+          const first = rowNode.querySelector('.research-site')!.getBoundingClientRect().left - frame.left;
+          const copy = rowNode.querySelector('.research-site.copy');
+          out.push({ t: performance.now() - started, first, copy: copy ? copy.getBoundingClientRect().left - frame.left : null });
+          if (performance.now() - started < duration) requestAnimationFrame(tick);
           else resolve(out);
         };
         requestAnimationFrame(tick);
       }),
-    row(12, 4),
+    [content, ms] as const,
   );
-  await expect(shown(page)).toHaveClass(/live/);
-  const firstSite = frames.map((f) => f[0]);
-  expect(Math.abs(firstSite[0] - settled[0])).toBeLessThan(6);
-  expect(firstSite.at(-1)!).toBeLessThan(settled[0] - 100);
-  for (let i = 1; i < firstSite.length; i++) expect(firstSite[i]).toBeLessThanOrEqual(firstSite[i - 1] + 0.5);
-  // The last new site ends at the right edge.
-  const width = await shown(page).locator('.research-sites-window').evaluate((n) => n.getBoundingClientRect().width);
-  const lastSite = await shown(page).locator('.research-site').last().evaluate((n) => n.getBoundingClientRect().width);
-  expect(Math.abs(frames.at(-1)![11] + lastSite - width)).toBeLessThan(1.5);
-  // Sites still loading pulse while the run is watched.
-  expect(await shown(page).locator('.research-site.loading').first().evaluate((n) => getComputedStyle(n).animationName)).toBe('researchSitePulse');
+/** px a second between two samples. */
+const speed = (a: { t: number; first: number }, b: { t: number; first: number }) => ((a.first - b.first) / (b.t - a.t)) * 1000;
+
+test('a watched run drifts left at a steady pace, and the next row carries on from where it was', async ({ page }) => {
+  // Few sites fit: nothing drifts, the new ones fade in where they stand.
+  const few = await sample(page, row(2, 0), 500);
+  expect(Math.round(few.at(-1)!.first)).toBe(0);
+  await expect(shown(page)).not.toHaveClass(/drifting/);
+
+  const one = await sample(page, row(6, 0), 1000);
+  await expect(shown(page)).toHaveClass(/drifting/);
+  // Starts from the first site (where the still line stood) and only moves left, about 110 px/s.
+  const drifting = one.filter((f) => f.copy !== null);
+  expect(drifting[0].first).toBeGreaterThan(-12);
+  for (let i = 1; i < drifting.length; i++) expect(drifting[i].first).toBeLessThanOrEqual(drifting[i - 1].first + 0.5);
+  expect(speed(drifting[0], drifting.at(-1)!)).toBeGreaterThan(95);
+  expect(speed(drifting[0], drifting.at(-1)!)).toBeLessThan(125);
+  // The copy follows one loop behind, so the line never runs out.
+  expect(drifting.at(-1)!.copy! - drifting.at(-1)!.first).toBeGreaterThan(390);
+
+  // A row with more sites: same pace, no jump back to the start.
+  const before = one.at(-1)!;
+  const two = await sample(page, row(12, 4), 800);
+  const carried = two.filter((f) => f.copy !== null);
+  expect(carried[0].first).toBeLessThan(before.first + 0.5);
+  expect(before.first - carried[0].first).toBeLessThan(40);
+  expect(speed(carried[0], carried.at(-1)!)).toBeGreaterThan(95);
+  expect(speed(carried[0], carried.at(-1)!)).toBeLessThan(125);
+  await expect(page.locator('.research-sites:visible')).toHaveCount(1);
+  await expect(shown(page).locator('.research-site:not(.copy)')).toHaveText(HOSTS.slice(0, 12));
+  expect(await page.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth)).toBe(true);
+
+  // The last row stops the drift.
+  await add(page, row(12, 12, { searches: '4/4', done: true }), { live: true });
+  await expect(shown(page)).not.toHaveClass(/drifting/);
+  await expect.poll(async () => (await lefts(page))[0]).toBe(0);
 });
 
 test('rows from history and reduced motion are drawn still', async ({ page }) => {
   await add(page, row(6, 0), { live: false });
   await add(page, row(12, 4), { live: false });
   const animations = () => page.evaluate(() => document.getAnimations().length);
+  await page.waitForTimeout(100);
   expect(await animations()).toBe(0);
-  await expect(shown(page)).not.toHaveClass(/live/);
+  await expect(shown(page)).not.toHaveClass(/drifting/);
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await add(page, row(15, 4), { live: true });
   await page.waitForTimeout(100);
   expect(await animations()).toBe(0);
-  await expect(shown(page)).not.toHaveClass(/live/);
+  await expect(shown(page)).not.toHaveClass(/drifting/);
+  await expect(shown(page).locator('.research-site.copy')).toHaveCount(0);
 });
 
 test('any other progress row stays plain text', async ({ page }) => {
@@ -207,7 +237,7 @@ async function openApp(page: Page, history: ReturnType<typeof appEvent>[]) {
   return errors;
 }
 
-test('in the app: a finished run in history is one still line, a live run moves under its call', async ({ page }, info) => {
+test('in the app: a finished run in history is one still line, a live run drifts under its call', async ({ page }, info) => {
   const call = '{"q1":"東京有沒有期間限定的活動","q2":"東京 2026年12月 期間限定イベント"}';
   const errors = await openApp(page, [
     appEvent(1, '東京有沒有期間限定的活動', 'user', 'message'),
@@ -232,7 +262,7 @@ test('in the app: a finished run in history is one still line, a live run moves 
   const shownRows = messages.locator('.research-sites:visible');
   await expect(shownRows).toHaveCount(2);
   await expect(shownRows.last().locator('.research-sites-count')).toHaveText('🌐 讀網站 5/12 · 搜尋 3/4');
-  await expect(shownRows.last()).toHaveClass(/live/);
+  await expect(shownRows.last()).toHaveClass(/drifting/);
   // The line sits right under its call, and the page never scrolls sideways.
   const callBox = await messages.locator('details.event.tool').last().boundingBox();
   const lineBox = await shownRows.last().boundingBox();

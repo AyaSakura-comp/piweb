@@ -1714,27 +1714,25 @@ html.keyboard-shell .life-edge-hint {
   font-variant-numeric: tabular-nums;
 }
 
-/* One line. When the sites do not fit, the newest stay in view at the right and the
-   earliest leave at the left; the spacer keeps a short line at the left. */
+/* One line that never wraps. Too long for its width, it fades out at the right; while
+   the run is watched it drifts left in a loop (research-sites.js) and fades at both ends. */
 .research-sites-window {
-  display: flex;
-  justify-content: flex-end;
   overflow: hidden;
 }
 
-.research-sites-window::after {
-  content: '';
-  flex: 1 1 0;
+.research-sites.overflowing .research-sites-window {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
 }
 
-.research-sites.overflowing .research-sites-window {
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 32px);
-  mask-image: linear-gradient(to right, transparent, #000 32px);
+.research-sites.drifting .research-sites-window {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
 }
 
 .research-sites-track {
   display: flex;
-  flex: none;
+  width: max-content;
   white-space: nowrap;
 }
 
@@ -1755,22 +1753,6 @@ html.keyboard-shell .life-edge-hint {
 .research-site.failed {
   text-decoration: line-through;
   opacity: 0.6;
-}
-
-.research-sites.live .research-site.loading {
-  animation: researchSitePulse 1s ease-in-out infinite;
-}
-
-@keyframes researchSitePulse {
-  50% {
-    opacity: 0.45;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .research-sites.live .research-site.loading {
-    animation: none;
-  }
 }
 
 .event.system {
