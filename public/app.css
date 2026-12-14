@@ -1703,6 +1703,76 @@ html.keyboard-shell .life-edge-hint {
   overflow-wrap: anywhere;
 }
 
+/* research: the sites being read (research-sites.js). Each row is the whole picture so
+   far, so only the newest of a run is drawn and the line appears to update in place. */
+.tool-progress.research-sites:has(+ .tool-progress.research-sites) {
+  display: none;
+}
+
+.research-sites-count {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* One line. When the sites do not fit, the newest stay in view at the right and the
+   earliest leave at the left; the spacer keeps a short line at the left. */
+.research-sites-window {
+  display: flex;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
+.research-sites-window::after {
+  content: '';
+  flex: 1 1 0;
+}
+
+.research-sites.overflowing .research-sites-window {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 32px);
+  mask-image: linear-gradient(to right, transparent, #000 32px);
+}
+
+.research-sites-track {
+  display: flex;
+  flex: none;
+  white-space: nowrap;
+}
+
+.research-site {
+  flex: none;
+}
+
+.research-site + .research-site::before {
+  content: '·';
+  margin: 0 7px;
+  opacity: 0.5;
+}
+
+.research-site.loading {
+  color: var(--text);
+}
+
+.research-site.failed {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+.research-sites.live .research-site.loading {
+  animation: researchSitePulse 1s ease-in-out infinite;
+}
+
+@keyframes researchSitePulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .research-sites.live .research-site.loading {
+    animation: none;
+  }
+}
+
 .event.system {
   border-left-color: var(--accent);
 }

@@ -34,6 +34,7 @@ import { createPromptPin } from './prompt-pin.js';
 import { parseUsageReport, renderUsageReport } from './usage-report.js';
 import { createSessionFullscreen } from './session-fullscreen.js';
 import { createHotKeywords } from './hot-keywords.js';
+import { buildResearchSites } from './research-sites.js';
 import {
   createVoiceIme,
   komorebiModelsUrl,
@@ -3923,7 +3924,7 @@ function appendEvent(event, live) {
         renderFiles(node.querySelector('.msg-body'), event.files, event.content);
       }
     } else {
-      node = buildEventNode(event, { liveRich });
+      node = buildEventNode(event, { liveRich, live });
     }
     node.dataset.eventId = String(event.id);
     // Finalize in the preview's existing slot, not at the transcript tail.
@@ -4040,11 +4041,14 @@ function renderPartial(text, thinking = '') {
 }
 
 /** Build one event for live append or paged history (which never replays). */
-function buildEventNode(event, { liveRich = false, reuseRich = null } = {}) {
+function buildEventNode(event, { liveRich = false, reuseRich = null, live = undefined } = {}) {
   // A tool's own step log (browser_intent: "click 'API'", "verifying"…), shown
   // under its call while it runs. Not an `.event`: the running-tool clock reads
   // the last .event.tool/.event.tool_result row as "finished".
   if (event.kind === 'tool_result' && event.role === 'tool-progress') {
+    // research's rows are the sites it is reading: one moving line (research-sites.js).
+    const sites = buildResearchSites(event, { live });
+    if (sites) return sites;
     return el('div', 'tool-progress', event.content || '');
   }
   const isAgyBackgroundCommand = event.kind === 'system' && (event.role === 'agy-command' || event.role === 'claude-command');

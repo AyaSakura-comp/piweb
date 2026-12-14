@@ -1128,6 +1128,40 @@ the same way.
 - Anything the parser does not read whole (an error, an unknown line, a format
   change) keeps the notice's plain text, so a reading is never hidden.
 
+## Research: the sites being read
+
+While `research` runs, the reader sees which sites it is reading, as one line
+that moves under the tool call (owner, 2026-12-14: 「爬過的網站…飄過去…讓人家知道
+他其實已經正在爬這麼多網站」). `public/research-sites.js`, `.research-sites*`
+in `public/app.css`; the rows come from `researchSitesText()` in
+`src/transport/web.ts`.
+
+- **One line of sites, one line of count.** Count first
+  (`🌐 讀網站 9/15 · 搜尋 3/4`, tabular figures, `--text-2`), then the site
+  names in the order they were opened, separated by a faint `·`. A site still
+  loading is `--text`; read is `--text-dim`; one that failed is struck through.
+  12px like every other step line, inside the `.tool-progress` block (2px
+  `--tool` rule at the left). No buttons, nothing to tap.
+- **It never wraps and never widens the page.** When the names do not fit, the
+  newest stay in view at the right and the earliest leave at the left under a
+  32px fade; a line that fits starts at the left with no fade.
+- **Motion says "more sites".** A row that adds sites slides the line left by
+  their width (420ms, `cubic-bezier(0.16, 1, 0.3, 1)`, transform only) while
+  the new names fade in from 14px to the right, 45ms apart. Sites still loading
+  pulse (1s) while the run is being watched. Web Animations on
+  `transform`/`opacity` only.
+- **Only the newest row of a run is drawn.** Each row is the whole picture so
+  far, so the line appears to update in place; earlier rows of the run are
+  hidden by CSS (`:has(+ .research-sites)`), not removed.
+- **Finished and history are still.** The last row reads
+  `🌐 讀了 14 個網站 · 4 個搜尋（1 個沒讀到）` and stays under the call as the
+  record. Rows loaded from history, and every row under
+  `prefers-reduced-motion: reduce`, are drawn without motion or pulse.
+- Not an `.event`: the running-tool clock reads the last `.event` row as
+  "finished".
+
+`test/e2e/research-sites.spec.ts` (390px, both themes, every frame of the slide).
+
 ## Multi-session tiling dashboard (tablet & desktop)
 
 On viewports `>= 768px`, the **Dashboard** workspace (`public/session-dashboard.js`,

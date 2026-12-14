@@ -151,27 +151,68 @@ const liveBuffers = new Map<string, LiveBuffer>();
  * batched into one `tool_result` row (role `tool-progress`) per PROGRESS_MS:
  * tool chatter, so it never marks a session unread, and it stays in history.
  * Streamed output without a message (bash) is left alone.
+ *
+ * research reports the sites it reads as a snapshot (`details.research`: every page it
+ * opened with its state). A snapshot is the whole picture, so a row holds only the latest
+ * one of its PROGRESS_MS, and the page draws the newest row of a run as one moving line of
+ * sites (public/app.js, buildResearchSites). Same role, plain text: a client that does not
+ * know the format shows it as a step line.
  */
 const PROGRESS_MS = 500;
-const toolProgress = new Map<string, { lines: string[]; timer?: NodeJS.Timeout; fence?: ChannelWriteFence }>();
+const toolProgress = new Map<
+  string,
+  { lines: string[]; sites?: string; sitesWritten?: string; timer?: NodeJS.Timeout; fence?: ChannelWriteFence }
+>();
 
 function flushToolProgress(jid: string, key: string): void {
   const entry = toolProgress.get(key);
   if (!entry) return;
   if (entry.timer) clearTimeout(entry.timer);
   entry.timer = undefined;
-  if (!entry.lines.length) return;
-  const content = entry.lines.join('\n');
-  entry.lines = [];
-  writeEvent(
-    { channelJid: jid, kind: 'tool_result', role: 'tool-progress', content: truncate(content, config.maxEventChars) },
-    entry.fence,
-  );
+  if (entry.lines.length) {
+    const content = entry.lines.join('\n');
+    entry.lines = [];
+    writeEvent(
+      { channelJid: jid, kind: 'tool_result', role: 'tool-progress', content: truncate(content, config.maxEventChars) },
+      entry.fence,
+    );
+  }
+  if (entry.sites && entry.sites !== entry.sitesWritten) {
+    entry.sitesWritten = entry.sites;
+    writeEvent({ channelJid: jid, kind: 'tool_result', role: 'tool-progress', content: entry.sites }, entry.fence);
+  }
 }
 
 export function toolProgressLine(event: any): string | undefined {
   const message = event?.partialResult?.details?.message;
   return typeof message === 'string' && message.trim() ? message.trim().slice(0, 300) : undefined;
+}
+
+const SITE_MARK: Record<string, string> = { loading: '…', ok: '✓', failed: '✗', dropped: '✗' };
+const MAX_SITES = 40;
+
+/**
+ * research's snapshot as a progress row: a count line, then every site with its state.
+ *   🌐 網站 9/15 · 搜尋 3/4
+ *   ✓walkerplus.com ✓timeout.com …gotokyo.org ✗example.jp
+ * ` · 完成` ends the count line of the last snapshot. public/app.js reads this back
+ * (RESEARCH_SITES), so the two change together.
+ */
+export function researchSitesText(event: any): string | undefined {
+  const view = event?.partialResult?.details?.research;
+  if (!view || !Array.isArray(view.pages)) return undefined;
+  const pages = view.pages
+    .filter((p: any) => typeof p?.host === 'string' && SITE_MARK[p.state])
+    .map((p: any) => ({ host: p.host.replace(/\s+/g, '').slice(0, 60), state: p.state as string }))
+    .filter((p: { host: string }) => p.host);
+  const count = (n: unknown) => (Number.isInteger(n) && (n as number) >= 0 ? (n as number) : 0);
+  const settled = pages.filter((p: { state: string }) => p.state !== 'loading').length;
+  const head =
+    `🌐 網站 ${settled}/${pages.length} · 搜尋 ${count(view.searches?.done)}/${count(view.searches?.total)}` +
+    (view.done === true ? ' · 完成' : '');
+  // The count stays whole; a job with more pages than fit keeps the newest ones on the line.
+  const sites = pages.slice(-MAX_SITES).map((p: { host: string; state: string }) => SITE_MARK[p.state] + p.host);
+  return sites.length ? `${head}\n${sites.join(' ')}` : head;
 }
 
 function liveBufferKey(jid: string, fence?: ChannelWriteFence): string {
@@ -517,15 +558,18 @@ export const webTransport: Transport = {
       }
 
       if (config.streamTools && event.type === 'tool_execution_update') {
-        const line = toolProgressLine(event);
-        if (!line) return;
+        // The snapshot says everything its step line does (the line is for viewers without a page).
+        const sites = researchSitesText(event);
+        const line = sites ? undefined : toolProgressLine(event);
+        if (!sites && !line) return;
         const key = `${liveBufferKey(jid, fence)}\u0000${event.toolCallId ?? ''}`;
         let entry = toolProgress.get(key);
         if (!entry) {
           entry = { lines: [], fence };
           toolProgress.set(key, entry);
         }
-        entry.lines.push(line);
+        if (sites) entry.sites = sites;
+        else if (line) entry.lines.push(line);
         if (!entry.timer) {
           entry.timer = setTimeout(() => flushToolProgress(jid, key), PROGRESS_MS);
           entry.timer.unref?.();
