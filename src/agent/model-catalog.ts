@@ -21,6 +21,8 @@ export interface AvailableModelInfo {
 interface ModelCache {
   loadedAt: number;
   models: AvailableModelInfo[];
+  /** The agy list this was built from; a different one means the list is out of date. */
+  agy: AvailableModelInfo[];
 }
 
 let cache: ModelCache | undefined;
@@ -69,7 +71,16 @@ export function listAvailableModels(options?: { forceRefresh?: boolean }): Avail
   const forceRefresh = options?.forceRefresh ?? false;
   const now = Date.now();
 
-  if (!forceRefresh && cache && now - cache.loadedAt < CACHE_TTL_MS) {
+  // agy's list arrives on its own schedule (a separate CLI, slow right after a
+  // boot). A list built before it arrived must not be served again, or the
+  // picker goes without every agy model until the next refresh.
+  const agyModels = cachedAgyModels();
+  if (
+    !forceRefresh &&
+    cache &&
+    cache.agy === agyModels &&
+    now - cache.loadedAt < CACHE_TTL_MS
+  ) {
     return cache.models;
   }
 
@@ -91,11 +102,11 @@ export function listAvailableModels(options?: { forceRefresh?: boolean }): Avail
   const models = registry
     .getAvailable()
     .map(toAvailableModelInfo)
-    .concat(cachedAgyModels(), listClaudeTmuxModels(config.claudeTmuxEnabled))
+    .concat(agyModels, listClaudeTmuxModels(config.claudeTmuxEnabled))
     .filter((model) => !(process.env.PIWEB_HIDDEN_MODELS ?? '').split(',').map((ref) => ref.trim()).includes(model.ref))
     .sort((a, b) => a.ref.localeCompare(b.ref));
 
-  cache = { loadedAt: now, models };
+  cache = { loadedAt: now, models, agy: agyModels };
   return models;
 }
 

@@ -116,11 +116,21 @@ export function modelIdEncodesEffort(id: string): boolean {
 }
 
 const MODEL_CACHE_TTL_MS = 300_000;
+/**
+ * How soon to ask again after agy gave no list, doubled for each failure in a
+ * row up to the normal interval. Right after a boot the network is not up yet
+ * and agy answers "Please sign in"; a minute later it lists its models fine.
+ */
+const MODEL_RETRY_MS = 15_000;
+/** One array for "no models", so callers can tell by identity when the list changed. */
+const NO_MODELS: AvailableModelInfo[] = [];
 const CONVERSATION_FILE = 'agy-conversation.json';
 
 interface AgyModelCache {
   loadedAt: number;
   models: AvailableModelInfo[];
+  /** Failed listings in a row; 0 once agy has answered with its models. */
+  failures: number;
 }
 
 let modelCache: AgyModelCache | undefined;
@@ -168,27 +178,42 @@ export async function listAgyModels(options?: {
   if (!config.agyEnabled) return [];
 
   const now = Date.now();
-  if (!options?.forceRefresh && modelCache && now - modelCache.loadedAt < MODEL_CACHE_TTL_MS) {
+  if (!options?.forceRefresh && modelCache && now - modelCache.loadedAt < modelCacheTtl(modelCache)) {
     return modelCache.models;
   }
 
   try {
     const stdout = await runAgy(['models'], config.agyModelsTimeoutMs);
     const models = parseAgyModels(stdout);
-    modelCache = { loadedAt: now, models };
+    // agy always has models when it answers. An empty list is a failed answer
+    // and must not wipe the models the picker already shows.
+    if (models.length === 0) throw new Error('agy models listed no models');
+    modelCache = { loadedAt: now, models, failures: 0 };
     return models;
   } catch (err: any) {
     logger.warn({ err: err.message, bin: config.agyBin }, 'Failed to list agy models');
-    // Cache the failure briefly so a missing binary does not stall every
-    // model-picker render with a repeated spawn.
-    modelCache = { loadedAt: now, models: modelCache?.models ?? [] };
+    // Keep the last list and ask again soon, backing off so a missing binary
+    // does not spawn on every model-picker render.
+    modelCache = {
+      loadedAt: now,
+      models: modelCache?.models ?? NO_MODELS,
+      failures: (modelCache?.failures ?? 0) + 1,
+    };
     return modelCache.models;
   }
 }
 
-/** Synchronous read of whatever listAgyModels last fetched, for sync catalog callers. */
+function modelCacheTtl(cached: AgyModelCache): number {
+  if (cached.failures === 0) return MODEL_CACHE_TTL_MS;
+  return Math.min(MODEL_CACHE_TTL_MS, MODEL_RETRY_MS * 2 ** (cached.failures - 1));
+}
+
+/**
+ * Synchronous read of whatever listAgyModels last fetched, for sync catalog
+ * callers. The same array is returned until the list changes.
+ */
 export function cachedAgyModels(): AvailableModelInfo[] {
-  return modelCache?.models ?? [];
+  return modelCache?.models ?? NO_MODELS;
 }
 
 function conversationFile(channelFolder: string): string {
@@ -667,7 +692,7 @@ async function agyOffersModel(modelId: string): Promise<boolean | undefined> {
   try {
     const models = parseAgyModels(await runAgy(['models'], config.agyModelsTimeoutMs));
     if (!models.length) return undefined;
-    modelCache = { loadedAt: Date.now(), models };
+    modelCache = { loadedAt: Date.now(), models, failures: 0 };
     return models.some((model) => model.id === modelId);
   } catch (err: any) {
     logger.warn({ err: err.message }, 'agy model list still unavailable');

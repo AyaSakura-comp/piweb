@@ -179,6 +179,27 @@ loads without the model does the turn end, with `agy 已經沒有 <id> 這個模
 
 `test/agy-retry.test.ts` plays Google's side with a fake agy.
 
+### agy models missing from the picker right after a boot
+
+2026-12-14: after a reboot the model picker had no agy model for ten minutes.
+The worker starts before the network is up. Two things then went wrong:
+
+- `listAvailableModels()` keeps its list for 30 s. A turn recovered at startup
+  built that list before `agy models` had answered, and the first catalog
+  publish served it again, without agy, although agy had answered by then. The
+  list now remembers which agy list it was built from and is rebuilt as soon as
+  that one changes (`cachedAgyModels()` returns the same array until it does).
+- A failed `agy models` (`Please sign in to view available models`, because
+  the token refresh could not reach Google) was kept for the full 5 minutes,
+  and the next publish was 10 minutes away. A failed or empty listing now keeps
+  the models already listed and is asked again after 15 s, doubling for each
+  failure in a row up to the normal 5 minutes. While agy has listed nothing the
+  worker publishes the catalog again after 15, 30, 60, 120 and 240 s
+  (`AGY_CATALOG_RETRY_MS`); after that the ten-minute refresh carries on.
+
+Tests: `test/model-catalog-agy-late.test.ts`, `test/agy-models-retry.test.ts`
+(fake agy), `test/worker-agy-catalog-retry.test.ts`.
+
 ### A print window that runs out is not the end of the turn
 
 On 2026-12-04 (「agy 會在這種等待的時候突然完全沒有回應」) a two-hour agy turn

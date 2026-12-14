@@ -18,7 +18,7 @@ import { purgeSessionBatch, recoverPendingSessionPurges } from '../session/purge
 import { listAvailableModels, primeModelRegistry, reloadModelConfig } from '../agent/model-catalog.js';
 import { builtinModeThinking } from '../agent/channel-settings.js';
 import { piDefaultModelRef } from '../agent/pi-default-model.js';
-import { listAgyModels } from '../agent/agy.js';
+import { cachedAgyModels, listAgyModels } from '../agent/agy.js';
 import { logger } from '../logger.js';
 import { config } from '../config.js';
 import { setTransport } from '../transport/index.js';
@@ -40,6 +40,8 @@ let stopScheduler: () => void = () => {};
 let stopArchiveCleanup: () => void = () => {};
 let stopClaudeTmuxReaper: () => void = () => {};
 let modelRefreshTimer: NodeJS.Timeout | undefined;
+let agyCatalogRetryTimer: NodeJS.Timeout | undefined;
+let agyCatalogRetries = 0;
 let extCommandRefreshTimer: NodeJS.Timeout | undefined;
 let trashSweepTimer: NodeJS.Timeout | undefined;
 let subscriptionRetryTimer: NodeJS.Timeout | undefined;
@@ -51,6 +53,13 @@ let subscriptionRetryDelayMs = 1_000;
 const EXT_COMMAND_REFRESH_MS = 60 * 60 * 1000;
 
 const MODEL_REFRESH_MS = 10 * 60 * 1000;
+/**
+ * Sooner publishes while agy has listed nothing. Right after a boot the network
+ * is not up when the worker starts, and waiting for the ten-minute refresh left
+ * the picker without any agy model. After the last one the normal refresh
+ * carries on (agy not installed, or signed out).
+ */
+const AGY_CATALOG_RETRY_MS = [15_000, 30_000, 60_000, 120_000, 240_000];
 const TRASH_SWEEP_MS = 60 * 60 * 1000;
 const SUBSCRIPTION_RETRY_INITIAL_MS = 1_000;
 const SUBSCRIPTION_RETRY_MAX_MS = 60_000;
@@ -138,6 +147,24 @@ async function publishModelCatalog(): Promise<void> {
   } catch (err: any) {
     logger.warn({ err: err.message }, 'Failed to publish model catalog');
   }
+  republishUntilAgyListed();
+}
+
+function republishUntilAgyListed(): void {
+  if (!config.agyEnabled || !workerRunning) return;
+  if (cachedAgyModels().length > 0) {
+    if (agyCatalogRetries > 0) logger.info('agy models are back in the model catalog');
+    agyCatalogRetries = 0;
+    return;
+  }
+  if (agyCatalogRetryTimer) return;
+  const delayMs = AGY_CATALOG_RETRY_MS[agyCatalogRetries];
+  if (delayMs === undefined) return;
+  agyCatalogRetries += 1;
+  agyCatalogRetryTimer = setTimeout(() => {
+    agyCatalogRetryTimer = undefined;
+    void publishModelCatalog();
+  }, delayMs);
 }
 
 /**
@@ -215,6 +242,9 @@ export async function stopWorker(): Promise<void> {
   subscriptionRetryTimer = undefined;
   await subscriptionStartAttempt;
   if (modelRefreshTimer) clearInterval(modelRefreshTimer);
+  if (agyCatalogRetryTimer) clearTimeout(agyCatalogRetryTimer);
+  agyCatalogRetryTimer = undefined;
+  agyCatalogRetries = 0;
   if (extCommandRefreshTimer) clearInterval(extCommandRefreshTimer);
   if (trashSweepTimer) clearInterval(trashSweepTimer);
   stopHotKeywords();
