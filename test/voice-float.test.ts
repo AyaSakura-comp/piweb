@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AUTO_SEND_MS, createVoiceFloat, floatState } from '../public/voice-float.js';
+import { AUTO_SEND_MS, GHOST_CLICK_MS, createVoiceFloat, floatState } from '../public/voice-float.js';
 
 // 2026-12-15 (iPhone, voice): 「全螢幕模式的時候語音輸入的文字可以稍微飄在旁邊讓我看一下…
 // 用手指去撥它一下，然後就可以做編輯，就跟我平常的輸入框一樣」, then 「然後它可以自動送出」, and after
@@ -30,11 +30,24 @@ function fakeElement() {
     setAttribute(k: string, v: string) { this.attrs[k] = v; },
     append(...nodes: any[]) { this.children.push(...nodes); },
     remove() { this.removed = true; },
+    contains: () => false,
+    getBoundingClientRect: () => ({ left: 228, right: 378, top: 788, bottom: 832 }),
     addEventListener(type: string, fn: (event: any) => void) {
       listeners.set(type, [...(listeners.get(type) ?? []), fn]);
     },
+    removeEventListener() {},
+    /** Fires a cancelable event; returns it, so a test can see what was done to it. */
     fire(type: string, event: any = {}) {
-      for (const fn of listeners.get(type) ?? []) fn({ preventDefault() {}, ...event });
+      const sent = {
+        cancelable: true,
+        defaultPrevented: false,
+        stopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopImmediatePropagation() { this.stopped = true; },
+        ...event,
+      };
+      for (const fn of listeners.get(type) ?? []) fn(sent);
+      return sent;
     },
   };
   return el;
@@ -47,7 +60,8 @@ function harness({ autoSend = true } = {}) {
   const timers: Array<{ fn: () => void; ms: number; live: boolean }> = [];
   const made: any[] = [];
   const host = fakeElement();
-  const state = { fullscreen: false, autoSend, sent: [] as string[], pokes: 0, heights: [] as number[] };
+  const state = { fullscreen: false, autoSend, sent: [] as string[], pokes: 0, heights: [] as number[], now: 1000 };
+  const page = fakeElement();
   const float = createVoiceFloat({
     host,
     input,
@@ -64,7 +78,12 @@ function harness({ autoSend = true } = {}) {
       state.sent.push(voice.text);
       say({ text: '' });
     },
-    doc: { createElement: () => { const el = fakeElement(); made.push(el); return el; } } as any,
+    doc: {
+      createElement: () => { const el = fakeElement(); made.push(el); return el; },
+      addEventListener: page.addEventListener,
+      removeEventListener: page.removeEventListener,
+    } as any,
+    now: () => state.now,
     setTimer: (fn: () => void, ms: number) => timers.push({ fn, ms, live: true }),
     clearTimer: (id: number) => { if (timers[id - 1]) timers[id - 1].live = false; },
   });
@@ -74,7 +93,7 @@ function harness({ autoSend = true } = {}) {
   }
   const el = made[0];
   return {
-    float, el, state, voice, say, timers,
+    float, el, page, state, voice, say, timers,
     text: () => `${made[2].textContent}${made[3].hidden ? '' : made[3].textContent}`,
     enter() { state.fullscreen = true; float.update(); },
     leave() { state.fullscreen = false; float.update(); },
@@ -234,6 +253,44 @@ describe('the voice draft in full-screen reading', () => {
     h.enter();
     h.el.fire('keydown', { key: 'Enter' });
     expect(h.state.pokes).toBe(3);
+  });
+
+  // 2026-12-15 (iPhone): 「語音輸入按下輸入訊息筐會亂飛」. The finger acts on pointerup and the
+  // card is gone at once; iOS then makes its click by asking again what is under the finger,
+  // which is the composer sliding back: Send or the mic. No click is made for a touch whose
+  // start and end are cancelled, and one made anyway is taken out where the card was.
+  it('a finger on it makes no click, and a click that still lands where it was reaches nothing under it', () => {
+    const h = harness();
+    h.enter();
+    h.say({ text: '今天下午三點開會。', live: '記得', busy: true });
+    expect(h.el.fire('touchstart').defaultPrevented).toBe(true);
+    h.el.fire('pointerdown', { pointerType: 'touch' });
+    h.el.fire('pointerup', { pointerType: 'touch' });
+    expect(h.el.fire('touchend').defaultPrevented).toBe(true);
+    expect(h.state.pokes).toBe(1);
+
+    const send = {};
+    for (const type of ['mousedown', 'mouseup', 'click']) {
+      const ghost = h.page.fire(type, { target: send, clientX: 356, clientY: 813 });
+      expect([type, ghost.defaultPrevented, ghost.stopped]).toEqual([type, true, true]);
+    }
+    // A tap anywhere else, and one there later, are the user's own.
+    const elsewhere = h.page.fire('click', { target: send, clientX: 100, clientY: 400 });
+    expect([elsewhere.defaultPrevented, elsewhere.stopped]).toEqual([false, false]);
+    h.state.now += GHOST_CLICK_MS + 1;
+    const later = h.page.fire('click', { target: send, clientX: 356, clientY: 813 });
+    expect([later.defaultPrevented, later.stopped]).toEqual([false, false]);
+  });
+
+  it('a mouse click on it guards nothing: the click after it is a real one', () => {
+    const h = harness();
+    h.enter();
+    h.say({ text: '今天下午三點開會。', live: '記得', busy: true });
+    h.el.fire('pointerdown', { pointerType: 'mouse' });
+    h.el.fire('click');
+    expect(h.state.pokes).toBe(1);
+    const next = h.page.fire('click', { target: {}, clientX: 356, clientY: 813 });
+    expect([next.defaultPrevented, next.stopped]).toEqual([false, false]);
   });
 
   it('leaving full screen before it went keeps it; with 全螢幕自動送出 off it only floats', () => {

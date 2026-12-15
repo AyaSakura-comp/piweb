@@ -3588,9 +3588,16 @@ html.keyboard-shell .life-edge-hint {
   mask-image: linear-gradient(to bottom, transparent, #000 1.1em);
 }
 
-/* "Jump to present" has the foot's middle: the draft sits above it. */
+/* "Jump to present" has the foot's middle: the draft sits above it. It gets
+   there on the card's own transform (the first of each pair is the card away,
+   8px lower): a changed `bottom` jumped it 48px in one frame, also for the
+   single frame "Jump to present" shows while full screen begins. */
 .jump-live.visible ~ .voice-float {
-  bottom: calc(60px + env(safe-area-inset-bottom) + var(--stream-player-h, 0px));
+  transform: translateY(-40px);
+}
+
+.jump-live.visible ~ .voice-float.visible {
+  transform: translateY(-48px);
 }
 
 @media (prefers-reduced-motion: reduce) {

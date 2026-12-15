@@ -377,11 +377,21 @@ lower right corner (`public/voice-float.js`, `.voice-float` in `app.css`).
   (220ms in, 140ms out; none with reduced motion).
 - **It covers nothing that is being read**: the transcript gets that much room
   at its foot, and one at its newest message stays there, so the last line
-  sits above the draft. "Jump to present" keeps the foot's middle; the draft
-  sits above it while it shows.
+  sits above the draft. The card comes and goes with every sentence, so the
+  room it took is kept until full screen ends (the tallest card so far): the
+  transcript moves up once, never up and down per sentence. "Jump to present"
+  keeps the foot's middle; the draft sits 48px higher while it shows, moved
+  there on its own transform (a changed `bottom` jumped it in one frame).
 - **A finger on it** (a tap or a flick alike; a click, Enter or Space too)
   leaves full screen: the composer slides back with the draft, which is edited
   there as always. It is the only control: no close button, no second editor.
+  That touch makes no click (`touchstart`/`touchend` cancelled), and for
+  `GHOST_CLICK_MS` (500 ms) a mouse press or click landing where the card was
+  is taken out first: the card sits right over Send and the mic, the composer
+  is back under the finger within a frame or two, and iOS makes a tap's click
+  by asking again what is under it, so the same tap sent the draft
+  (2026-12-15: 「語音輸入按下輸入訊息筐會亂飛」). Any control that acts on
+  pointerup and vanishes over other controls needs the same.
 - **It sends itself** (Settings → 語音輸入 → 全螢幕自動送出, on by default): once
   something was said in full screen and nothing is being heard or cleaned up
   any more, the draft is sent exactly as Send would, at once: no wait, no

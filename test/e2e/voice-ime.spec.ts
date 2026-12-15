@@ -1470,6 +1470,20 @@ test('full screen: the voice draft floats in the lower corner and a finger on it
   expect(sent).toHaveLength(0);
   await page.screenshot({ path: info.outputPath('float-draft.png') });
 
+  // Scrolled up, "Jump to present" has the foot's middle: the card sits above it (60px up from
+  // the foot), and comes back down with the transcript at its newest message again.
+  const fromFoot = async () => {
+    const at = (await float.boundingBox())!;
+    return Math.round(view.height - (at.y + at.height));
+  };
+  await page.locator('#messages').evaluate((el) => (el.scrollTop = 0));
+  await expect(page.locator('.jump-live')).toHaveClass(/visible/);
+  await expect.poll(fromFoot).toBe(60);
+  await page.screenshot({ path: info.outputPath('float-above-jump.png') });
+  await page.locator('#messages').evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await expect(page.locator('.jump-live')).not.toHaveClass(/visible/);
+  await expect.poll(fromFoot).toBe(12);
+
   // The next sentence shows while it is heard and while it waits for its clean-up.
   server.holdRewrites = true;
   server.allowed = 2;
@@ -1541,6 +1555,11 @@ test('full screen: what is said sends itself as soon as it has landed; with 全�
   await expect(app).toHaveClass(/session-fullscreen/);
   await expect(float).toBeHidden();
   await expect(page.locator('#input')).toHaveValue('');
+  // The card comes and goes with every sentence; the room it took at the transcript's foot
+  // stays, so the transcript does not move up and down each time.
+  const room = () =>
+    page.evaluate(() => getComputedStyle(document.querySelector('.main')!).getPropertyValue('--voice-float-room'));
+  expect(await room()).toBe('52px');
 
   // Off in Settings: the next sentence floats and stays.
   server.holdRewrites = false;
@@ -1561,5 +1580,77 @@ test('full screen: what is said sends itself as soon as it has landed; with 全�
   await page.screenshot({ path: info.outputPath('float-off-light.png') });
   await page.waitForTimeout(1200);
   expect(sent).toHaveLength(1);
+  // A taller card takes more room; none is given back before full screen ends.
+  expect(parseFloat(await room())).toBeGreaterThan(52);
+  await float.tap();
+  await expect(app).not.toHaveClass(/session-fullscreen/);
+  await expect.poll(room).toBe('');
+  expect(errors).toEqual([]);
+});
+
+// 2026-12-15 (iPhone): 「語音輸入按下輸入訊息筐會亂飛」. The finger on the floating draft acts
+// when it lifts and the card is gone at once. iOS makes the tap's click afterwards, by asking
+// again what is under the finger: the composer has slid back by then, and the card sits right
+// over Send and the mic. Chromium gives the click to the card itself, so the second half is
+// done here the way iOS does it: a mouse click at the same point a moment later.
+test('full screen: a finger on the floating draft makes no click, and one that lands where it was does not reach Send or the mic', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const server = await fakeKomorebi(page, ['今天下午三點開會。', ['嗯記得帶筆電', '記得帶筆電。']]);
+  const sent = await readingChat(page);
+  const app = page.locator('#app');
+  const composer = page.locator('#composer');
+  const float = page.locator('.voice-float');
+  await page.locator('#composer .voice-ime-btn').click();
+  await expect(page.locator('#input')).toHaveValue('今天下午三點開會。');
+  await page.getByText('閱讀第 5 段').tap();
+  await expect(app).toHaveClass(/session-fullscreen/);
+  server.holdRewrites = true;
+  server.allowed = 2;
+  await expect(float).toHaveText('今天下午三點開會。嗯記得帶筆電');
+  await page.waitForTimeout(300); // the card has come to rest
+
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__clicks = [];
+    for (const type of ['mousedown', 'click'])
+      document.addEventListener(
+        type,
+        (e) => w.__clicks.push(`${type}:${(e.target as HTMLElement).id || (e.target as HTMLElement).className}`),
+        true,
+      );
+  });
+  const box = (await float.boundingBox())!;
+  // Each end of the card: Send comes back under its right end, the mic and the box under the rest.
+  for (const x of [box.x + box.width - 22, box.x + 22]) {
+    const y = box.y + box.height / 2;
+    await page.evaluate(() => ((window as any).__clicks = []));
+    await page.touchscreen.tap(x, y);
+    await expect(app).not.toHaveClass(/session-fullscreen(?!-)/);
+    await page.waitForTimeout(60);
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(250);
+    expect(await page.evaluate(() => (window as any).__clicks)).toEqual([]);
+    expect(sent).toHaveLength(0);
+    await expect(composer).toHaveClass(/voice-listening/);
+    await expect(page.locator('#input')).toHaveValue('今天下午三點開會。嗯記得帶筆電');
+    // Past that moment a tap there is the user's own again: back to full screen for the other end.
+    await page.waitForTimeout(500);
+    await expect(app).not.toHaveClass(/session-fullscreen/);
+    await page.getByText('閱讀第 5 段').tap();
+    await expect(app).toHaveClass(/session-fullscreen/);
+    await expect(float).toBeVisible();
+    await page.waitForTimeout(300);
+  }
+  // Send works as always once the composer is back.
+  await float.tap();
+  await expect(app).not.toHaveClass(/session-fullscreen/);
+  await page.waitForTimeout(600);
+  server.flush();
+  await expect(page.locator('#input')).toHaveValue('今天下午三點開會。記得帶筆電。');
+  await page.locator('#composer button[type="submit"], #btn-send').first().tap();
+  await expect.poll(() => sent.length).toBe(1);
   expect(errors).toEqual([]);
 });

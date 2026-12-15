@@ -14,6 +14,9 @@
  *  own update (it takes the draft back out of the box). */
 export const AUTO_SEND_MS = 0;
 
+/** How long after a finger on the card a click landing where it was is ignored. */
+export const GHOST_CLICK_MS = 500;
+
 /**
  * What the draft is doing, from what voice input says of it:
  * - `visible`: full screen, voice input writing this chat's box, something in it;
@@ -41,6 +44,7 @@ export function createVoiceFloat({
   doc = globalThis.document,
   setTimer = (fn, ms) => setTimeout(fn, ms),
   clearTimer = (id) => clearTimeout(id),
+  now = () => Date.now(),
 }) {
   const el = doc.createElement('div');
   el.className = 'voice-float';
@@ -134,10 +138,12 @@ export function createVoiceFloat({
   function poke(event) {
     if (!el.classList.contains('visible')) return;
     event?.preventDefault?.();
+    const place = touched ? el.getBoundingClientRect?.() : null;
     stopCount();
     spoken = false;
     onPoke();
     update();
+    if (place) guardGhostClick(place);
   }
   let touched = false;
   // Keep focus where it is, and the touch from becoming a selection or a scroll.
@@ -148,6 +154,35 @@ export function createVoiceFloat({
   el.addEventListener('pointerup', (event) => {
     if (touched) poke(event);
   });
+  // The finger acts on pointerup, and the card is gone at once. iOS makes its
+  // click after the lift by asking again what is under the finger: by then
+  // that is the composer sliding back, and the card sits right over Send and
+  // the mic, so the same tap sent the draft or turned voice input off
+  // (2026-12-15: 「語音輸入按下輸入訊息筐會亂飛」). A touch whose start and end
+  // are cancelled makes no click at all.
+  const noClick = (event) => {
+    if (event.cancelable) event.preventDefault();
+  };
+  el.addEventListener('touchstart', noClick, { passive: false });
+  el.addEventListener('touchend', noClick, { passive: false });
+  // Should a browser make that click anyway: for GHOST_CLICK_MS, a mouse press
+  // or click that lands where the card was is taken out before anything under
+  // it hears it.
+  let ghostUntil = 0;
+  let ghostPlace = null;
+  const ghost = (event) => {
+    if (!ghostPlace || now() > ghostUntil) return;
+    if (event.target === el || el.contains?.(event.target)) return;
+    const { clientX: x, clientY: y } = event;
+    if (x < ghostPlace.left || x > ghostPlace.right || y < ghostPlace.top || y > ghostPlace.bottom) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  for (const type of ['mousedown', 'mouseup', 'click']) doc.addEventListener?.(type, ghost, true);
+  function guardGhostClick(place) {
+    ghostPlace = { left: place.left, right: place.right, top: place.top, bottom: place.bottom };
+    ghostUntil = now() + GHOST_CLICK_MS;
+  }
   el.addEventListener('pointercancel', () => (touched = false));
   el.addEventListener('click', (event) => {
     // The finger already acted on pointerup.
@@ -175,6 +210,7 @@ export function createVoiceFloat({
     destroy() {
       stopCount();
       unwatch();
+      for (const type of ['mousedown', 'mouseup', 'click']) doc.removeEventListener?.(type, ghost, true);
       el.remove();
     },
   };

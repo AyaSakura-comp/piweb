@@ -3759,13 +3759,29 @@ const sessionFullscreen = createSessionFullscreen({
   // screen has already released a held prompt; a turn that merely still
   // exists must not stop the newest line riding down (iPhone 2026-10-31).
   followsTail: () => isNearBottom() && !promptTurnScroll.holding,
-  onChange: () => voiceFloat?.update(),
+  onChange: (active) => {
+    voiceFloat?.update();
+    if (!active) releaseVoiceFloatRoom();
+  },
 });
 // Full screen puts the composer away: the voice draft floats over the
 // transcript instead, a finger on it brings the composer back, and what is
 // said there sends itself once it has landed (DESIGN.md "Voice input: the
 // draft in full-screen reading").
+// The room the draft has at the transcript's foot. The card comes and goes
+// with every sentence said, so the room it took is kept for the whole stay in
+// full screen: the transcript moves up once, not up and down with each
+// sentence (it did, 52-83px each way, once sends had no wait). Leaving full
+// screen, the room goes only once the composer is back over it.
+let voiceFloatRoom = 0;
 let voiceFloatRoomTimer = 0;
+function releaseVoiceFloatRoom() {
+  voiceFloatRoom = 0;
+  clearTimeout(voiceFloatRoomTimer);
+  voiceFloatRoomTimer = setTimeout(() => {
+    if (!sessionFullscreen.active) document.querySelector('.main').style.removeProperty('--voice-float-room');
+  }, 300);
+}
 const voiceFloat = createVoiceFloat({
   host: document.querySelector('.main'),
   input: $('input'),
@@ -3775,21 +3791,14 @@ const voiceFloat = createVoiceFloat({
   onPoke: () => sessionFullscreen.exit(),
   send: () => $('composer').requestSubmit(),
   // The transcript's last line stays readable above it: room at the foot, and
-  // a transcript at its newest message stays there. Leaving full screen, the
-  // room goes only once the composer is back over it (nothing jumps meanwhile).
+  // a transcript at its newest message stays there.
   onHeight: (height) => {
-    const main = document.querySelector('.main');
+    if (!sessionFullscreen.active || height + 8 <= voiceFloatRoom) return;
     clearTimeout(voiceFloatRoomTimer);
-    if (!height && !sessionFullscreen.active) {
-      voiceFloatRoomTimer = setTimeout(() => {
-        if (!sessionFullscreen.active) main.style.removeProperty('--voice-float-room');
-      }, 300);
-      return;
-    }
     const tail = isNearBottom() && !promptTurnScroll.holding;
-    if (height) main.style.setProperty('--voice-float-room', `${height + 8}px`);
-    else main.style.removeProperty('--voice-float-room');
-    if (tail && height) $('messages').scrollTop = $('messages').scrollHeight;
+    voiceFloatRoom = height + 8;
+    document.querySelector('.main').style.setProperty('--voice-float-room', `${voiceFloatRoom}px`);
+    if (tail) $('messages').scrollTop = $('messages').scrollHeight;
   },
 });
 const TRANSCRIPT_TAP_OWNERS =
