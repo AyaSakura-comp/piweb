@@ -24,15 +24,41 @@ function memoryStorage(initial: Record<string, string> = {}) {
 }
 
 describe('voice input settings', () => {
-  it('defaults to the Komorebi server, Transcribe 2 (CPU Q5_K) and LFM3-VL-2B on the CPU', () => {
+  it('defaults to the Komorebi server, Transcribe 2 (CPU Q5_K) and Gemma 4 E2B on the CPU', () => {
     const settings = readVoiceSettings(memoryStorage());
     expect(settings).toEqual(DEFAULT_VOICE_SETTINGS);
     expect(dictationOptions(settings)).toEqual({
       url: 'wss://komorebi.crayfish-monitor.ts.net/v1/realtime',
       processing: true,
+      model: 'komorebi-transcribe2',
+      refine: 'cpu-e2b',
+    });
+  });
+
+  it('a browser that saved the old default (LFM3) follows to Gemma 4; LFM3 picked afterwards is kept', () => {
+    // Saved before 2026-12-15, e.g. by turning 通話模式收音 off: `cpu-lfm` was written, not chosen.
+    const old = memoryStorage({
+      'piweb.voiceIme.settings': JSON.stringify({ tidy: true, callAudio: false, refineBackend: 'cpu-lfm' }),
+    });
+    const moved = readVoiceSettings(old);
+    expect(moved.refineBackend).toBe('cpu-e2b');
+    expect(moved.callAudio).toBe(false);
+    expect(dictationOptions(moved)).toMatchObject({ model: 'komorebi-transcribe2', refine: 'cpu-e2b' });
+    // Another model chosen under the old default is a choice, and stays.
+    expect(
+      readVoiceSettings(
+        memoryStorage({ 'piweb.voiceIme.settings': JSON.stringify({ refineBackend: 'qwen4-35b' }) }),
+      ).refineBackend,
+    ).toBe('qwen4-35b');
+    // LFM3 picked from now on is saved as a choice.
+    saveVoiceSettings({ ...moved, refineBackend: 'cpu-lfm' }, old);
+    expect(readVoiceSettings(old).refineBackend).toBe('cpu-lfm');
+    expect(dictationOptions(readVoiceSettings(old))).toMatchObject({
       model: 'komorebi-transcribe2-cpu-lfm',
       refine: 'cpu-lfm',
     });
+    // The marker is not a setting: what is read back has the settings' keys only.
+    expect(Object.keys(readVoiceSettings(old)).sort()).toEqual(Object.keys(DEFAULT_VOICE_SETTINGS).sort());
   });
 
   it('a clean-up API URL becomes an OpenAI-compatible refine endpoint (including legacy settings)', () => {
@@ -81,7 +107,7 @@ describe('voice input settings', () => {
     // Incomplete external config keeps server default until model & key are filled.
     expect(
       dictationOptions({ ...DEFAULT_VOICE_SETTINGS, refineBackend: 'anthropic', refineModel: 'claude-haiku-4-5' }),
-    ).toMatchObject({ refine: 'cpu-lfm' });
+    ).toMatchObject({ model: 'komorebi-transcribe2', refine: 'cpu-e2b' });
   });
 
   it('builds /v1/models URL and deduplicates host refine_backends while keeping custom ones', () => {
@@ -99,7 +125,9 @@ describe('voice input settings', () => {
     const values = opts.map((o) => o.value);
     expect(values).not.toContain('npu');
     expect(values).not.toContain('cpu');
-    expect(values.slice(0, 3)).toEqual(['cpu-lfm', 'qwen4-35b', 'my-claude']);
+    expect(values.slice(0, 3)).toEqual(['cpu-e2b', 'qwen4-35b', 'my-claude']);
+    expect(opts[0].label).toBe('Gemma 4 E2B（CPU，預設）');
+    expect(opts.find((o) => o.value === 'cpu-lfm')?.label).toBe('LFM3 2B（CPU）');
     expect(values.slice(-2)).toEqual(['openai', 'anthropic']);
     expect(opts.find((o) => o.value === 'my-claude')?.label).toBe('my-claude（claude-sonnet）');
   });
@@ -109,7 +137,7 @@ describe('voice input settings', () => {
     saveVoiceSettings({ ...DEFAULT_VOICE_SETTINGS, tidy: false }, storage);
     const settings = readVoiceSettings(storage);
     expect(settings.tidy).toBe(false);
-    expect(dictationOptions(settings)).toMatchObject({ model: 'komorebi-transcribe2-cpu-lfm', refine: false });
+    expect(dictationOptions(settings)).toMatchObject({ model: 'komorebi-transcribe2', refine: false });
     // Off wins over a custom clean-up API too; on by default.
     expect(
       dictationOptions({ ...settings, refineBackend: 'openai', refineUrl: 'https://api.example/v1' }).refine,
@@ -229,7 +257,7 @@ describe('voice status', () => {
     type: 'komorebi.backends',
     backends: [
       { role: 'asr', name: 'transcribe2', state: asr, reason: asr === 'unavailable' ? reason : '' },
-      { role: 'refine', name: 'cpu-lfm', state: refine, reason: refine === 'unavailable' ? reason : '' },
+      { role: 'refine', name: 'cpu-e2b', state: refine, reason: refine === 'unavailable' ? reason : '' },
     ],
   });
 

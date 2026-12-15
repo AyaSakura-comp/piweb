@@ -42,6 +42,9 @@ import { createSelectionBubble } from './selection-bubble.js';
 
 const MODE_KEY = 'piweb.voiceIme';
 const SETTINGS_KEY = 'piweb.voiceIme.settings';
+// Which set of defaults a saved copy was written under: 2 = Gemma 4 E2B cleans
+// up (2026-12-15). Copies without it were written while LFM3 was the default.
+const SETTINGS_DEFAULTS = 2;
 // Send waits this long for the sentence just spoken and its clean-up; what
 // is not back by then goes as heard. The clean-up model can be slow when the
 // host is busy (13s for a sentence on 2026-10-26 with the CPU saturated), and a
@@ -85,28 +88,29 @@ export const DEFAULT_VOICE_SETTINGS = Object.freeze({
   // (getUserMedia). On an iPhone they record like a phone call; off, the mic
   // records as is and Komorebi's own denoiser does the cleaning.
   callAudio: true,
-  // Clean-up model choice: a Komorebi server backend id (e.g. 'cpu-lfm', 'qwen4-35b',
-  // 'cpu-e2b', 'npu-lfm', 'npu-e2b', 'gpu'), 'openai' (custom OpenAI-compatible API),
-  // or 'anthropic' (Claude API).
-  refineBackend: 'cpu-lfm',
+  // Clean-up model choice: a Komorebi server backend id (e.g. 'cpu-e2b', 'qwen4-35b',
+  // 'cpu-lfm', 'npu-lfm', 'npu-e2b', 'gpu'), 'openai' (custom OpenAI-compatible API),
+  // or 'anthropic' (Claude API). Gemma 4 E2B on the CPU since 2026-12-15
+  // (「整理操作功能改用 Gemma 4」); until then LFM3 2B (`cpu-lfm`).
+  refineBackend: 'cpu-e2b',
   refineUrl: '',
   refineModel: '',
   refineKey: '',
 });
 
 const REFINE_BACKEND_LABELS = Object.freeze({
-  'cpu-lfm': 'LFM3 2B（CPU，預設）',
+  'cpu-e2b': 'Gemma 4 E2B（CPU，預設）',
   'qwen4-35b': 'Qwen4 35B（GPU）',
+  'cpu-lfm': 'LFM3 2B（CPU）',
   'npu-lfm': 'LFM3 2B（NPU）',
-  'cpu-e2b': 'Gemma 4 E2B（CPU）',
   'npu-e2b': 'Gemma 4 E2B（NPU）',
   gpu: 'Gemma 4 E2B（GPU）',
 });
 
 const FALLBACK_HOST_BACKENDS = Object.freeze([
-  { id: 'cpu-lfm', model: 'lfm3-vl-2b-cpu' },
-  { id: 'qwen4-35b', model: 'qwen4-35b-a3b' },
   { id: 'cpu-e2b', model: 'gemma-4-e2b-cpu' },
+  { id: 'qwen4-35b', model: 'qwen4-35b-a3b' },
+  { id: 'cpu-lfm', model: 'lfm3-vl-2b-cpu' },
   { id: 'npu-lfm', model: 'lfm3-vl-2b-npu' },
   { id: 'npu-e2b', model: 'gemma-4-e2b-int8-npu' },
   { id: 'gpu', model: 'gemma-4-e2b-qat-q4-mtp' },
@@ -128,7 +132,7 @@ export function komorebiModelsUrl(wsUrl = DEFAULT_VOICE_SETTINGS.url) {
 
 /**
  * Dropdown options for Settings → 語音輸入 → 整理模型. Deduplicates Komorebi's short
- * aliases (`npu`/`cpu` when `npu-e2b`/`cpu-e2b` exist), puts the default `cpu-lfm` first,
+ * aliases (`npu`/`cpu` when `npu-e2b`/`cpu-e2b` exist), puts the default `cpu-e2b` first,
  * keeps any custom server-side backends from KOMOREBI_REFINE_CONFIG, and appends external APIs.
  */
 export function refineBackendOptions(serverBackends = null) {
@@ -145,9 +149,9 @@ export function refineBackendOptions(serverBackends = null) {
     const label = REFINE_BACKEND_LABELS[id] || (item.model ? `${id}（${item.model}）` : id);
     host.push({ value: id, label, group: 'host' });
   }
-  // Keep cpu-lfm first, then server-configured models (e.g. qwen4-35b), then the rest.
+  // Keep the default first, then server-configured models (e.g. qwen4-35b), then the rest.
   const rank = (id) => {
-    if (id === 'cpu-lfm') return 0;
+    if (id === DEFAULT_VOICE_SETTINGS.refineBackend) return 0;
     if (id === 'qwen4-35b') return 1;
     if (!(id in REFINE_BACKEND_LABELS)) return 2;
     return 3;
@@ -176,6 +180,11 @@ export function readVoiceSettings(storage = globalThis.localStorage) {
     }
     // Migrate browsers that saved a custom OpenAI URL before refineBackend existed.
     if (!saved?.refineBackend && settings.refineUrl) settings.refineBackend = 'openai';
+    // A browser that saved any voice setting while LFM3 was the default has
+    // `cpu-lfm` stored without having picked it: it follows the default to
+    // Gemma 4. Picking LFM3 after that is a choice, and is kept (`defaults`).
+    if (saved?.defaults !== SETTINGS_DEFAULTS && settings.refineBackend === 'cpu-lfm')
+      settings.refineBackend = DEFAULT_VOICE_SETTINGS.refineBackend;
     if (!settings.refineBackend) settings.refineBackend = DEFAULT_VOICE_SETTINGS.refineBackend;
     return settings;
   } catch {
@@ -185,7 +194,7 @@ export function readVoiceSettings(storage = globalThis.localStorage) {
 
 export function saveVoiceSettings(settings, storage = globalThis.localStorage) {
   try {
-    storage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    storage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings, defaults: SETTINGS_DEFAULTS }));
   } catch {
     // Not persisted; this page keeps using them.
   }
@@ -195,10 +204,14 @@ export function saveVoiceSettings(settings, storage = globalThis.localStorage) {
  * The Dictation model and refine options for these settings. Both live partials and
  * finished sentences are recognized by Cohere Transcribe 2 (2B Q5_K via transcribe2.cpp
  * on pure CPU, 0 VRAM; `komorebi-transcribe2*`). The clean-up model can be any Komorebi
- * server backend (default `cpu-lfm`, e.g. `qwen4-35b`, `cpu-e2b`, `npu-lfm`, `npu-e2b`,
+ * server backend (default `cpu-e2b`, e.g. `qwen4-35b`, `cpu-lfm`, `npu-lfm`, `npu-e2b`,
  * `gpu`), a custom OpenAI-compatible API, or Anthropic's Claude API.
  */
 export function dictationOptions(settings) {
+  // LFM3 on the CPU has its own model id; every other backend goes by name.
+  const hostModel = (id) => (id === 'cpu-lfm' ? 'komorebi-transcribe2-cpu-lfm' : 'komorebi-transcribe2');
+  // An external API with a field still missing cleans up with the default model.
+  const fallback = DEFAULT_VOICE_SETTINGS.refineBackend;
   const url = settings.url || DEFAULT_VOICE_SETTINGS.url;
   const processing = settings.callAudio !== false;
   const backend = settings.refineBackend || (settings.refineUrl ? 'openai' : DEFAULT_VOICE_SETTINGS.refineBackend);
@@ -206,7 +219,7 @@ export function dictationOptions(settings) {
     return {
       url,
       processing,
-      model: backend === 'cpu-lfm' ? 'komorebi-transcribe2-cpu-lfm' : 'komorebi-transcribe2',
+      model: hostModel(backend),
       refine: false,
     };
   }
@@ -226,7 +239,7 @@ export function dictationOptions(settings) {
         },
       };
     }
-    return { url, processing, model: 'komorebi-transcribe2-cpu-lfm', refine: 'cpu-lfm' };
+    return { url, processing, model: hostModel(fallback), refine: fallback };
   }
   if (backend === 'anthropic') {
     if (settings.refineModel && settings.refineKey) {
@@ -242,12 +255,12 @@ export function dictationOptions(settings) {
         },
       };
     }
-    return { url, processing, model: 'komorebi-transcribe2-cpu-lfm', refine: 'cpu-lfm' };
+    return { url, processing, model: hostModel(fallback), refine: fallback };
   }
   return {
     url,
     processing,
-    model: backend === 'cpu-lfm' ? 'komorebi-transcribe2-cpu-lfm' : 'komorebi-transcribe2',
+    model: hostModel(backend),
     refine: backend,
   };
 }

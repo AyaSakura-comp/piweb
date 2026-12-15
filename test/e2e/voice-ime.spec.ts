@@ -193,8 +193,8 @@ test('the mic button streams speech into the chat composer, keeps the keyboard a
   await expect(composer).toHaveClass(/voice-listening/);
   await expect(input).toHaveAttribute('placeholder', '說話即可輸入…');
   expect(server.sessions[0]).toMatchObject({
-    audio: { input: { transcription: { model: 'komorebi-transcribe2-cpu-lfm' } } },
-    komorebi: { refine: 'cpu-lfm' },
+    audio: { input: { transcription: { model: 'komorebi-transcribe2' } } },
+    komorebi: { refine: 'cpu-e2b' },
   });
 
   // The sentence streams in while it is being said, then lands rewritten.
@@ -417,7 +417,7 @@ for (const theme of ['dark', 'light']) {
       state: asr === 'unavailable' ? 'unavailable' : [asr, refine].includes('starting') ? 'starting' : 'ready',
       backends: [
         { role: 'asr', name: 'transcribe2', state: asr, reason: asr === 'unavailable' ? reason : '' },
-        { role: 'refine', name: 'cpu-lfm', state: refine, reason: refine === 'unavailable' ? reason : '' },
+        { role: 'refine', name: 'cpu-e2b', state: refine, reason: refine === 'unavailable' ? reason : '' },
       ],
     });
 
@@ -945,6 +945,43 @@ test('a finger on 刪除 / 取消 acts even when the browser withholds the click
   await expect(actions).toBeHidden();
 });
 
+test('a browser that saved the old default (LFM3) cleans up with Gemma 4; LFM3 picked in Settings is kept', async ({
+  page,
+}) => {
+  const server = await fakeKomorebi(page, ['一句話。']);
+  await mockApi(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('piweb.mode', 'sessions');
+    // Written before 2026-12-15 by any voice setting change; `cpu-lfm` was the default then.
+    if (!localStorage.getItem('piweb.voiceIme.settings'))
+      localStorage.setItem(
+        'piweb.voiceIme.settings',
+        JSON.stringify({ tidy: true, callAudio: true, refineBackend: 'cpu-lfm', refineUrl: '', refineModel: '', refineKey: '' }),
+      );
+  });
+  await page.goto('/');
+  await expect(page.locator('#session-name')).toHaveText('Voice');
+  await page.locator('#composer .voice-ime-btn').click();
+  await expect.poll(() => server.sessions.length).toBeGreaterThan(0);
+  expect(server.sessions[0]).toMatchObject({
+    audio: { input: { transcription: { model: 'komorebi-transcribe2' } } },
+    komorebi: { refine: 'cpu-e2b' },
+  });
+
+  await page.evaluate(() => (document.getElementById('settings-dialog') as HTMLDialogElement).showModal());
+  const backend = page.locator('#voice-refine-backend');
+  await expect(backend).toHaveValue('cpu-e2b');
+  await backend.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: test.info().outputPath('voice-settings-default.png') });
+
+  // LFM3 chosen now is a choice: it applies, and it is still there after a reload.
+  await backend.selectOption('cpu-lfm');
+  await expect.poll(() => server.sessions.at(-1)?.komorebi?.refine).toBe('cpu-lfm');
+  await page.reload();
+  await expect(page.locator('#session-name')).toHaveText('Voice');
+  await expect(page.locator('#voice-refine-backend')).toHaveValue('cpu-lfm');
+});
+
 test('Settings lets the user choose a host clean-up model or external API, applied to the next sentence', async ({
   page,
 }) => {
@@ -970,7 +1007,9 @@ test('Settings lets the user choose a host clean-up model or external API, appli
 
   await page.evaluate(() => (document.getElementById('settings-dialog') as HTMLDialogElement).showModal());
   const backend = page.locator('#voice-refine-backend');
-  await expect(backend).toHaveValue('cpu-lfm');
+  await expect(backend).toHaveValue('cpu-e2b');
+  await expect(backend.locator('option').first()).toHaveText('Gemma 4 E2B（CPU，預設）');
+  await expect(backend.locator('option[value="cpu-lfm"]')).toHaveText('LFM3 2B（CPU）');
   await expect(page.locator('#voice-refine-url-row')).toBeHidden();
   await expect(page.locator('#voice-refine-model-row')).toBeHidden();
 

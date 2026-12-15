@@ -36,12 +36,13 @@ import { createSessionFullscreen } from './session-fullscreen.js';
 import { createHotKeywords } from './hot-keywords.js';
 import { buildResearchSites } from './research-sites.js';
 import {
+  DEFAULT_VOICE_SETTINGS,
   createVoiceIme,
   komorebiModelsUrl,
   readVoiceSettings,
   refineBackendOptions,
   saveVoiceSettings,
-} from './voice-ime.js?v=voice-transcribe2-3';
+} from './voice-ime.js?v=voice-gemma-tidy-1';
 import { createSessionDashboard } from './session-dashboard.js?v=host-strip-1';
 import { bindCodeCopy } from './message-copy.js';
 import { bindCustomSelection, quotePreview, selectedTranscriptText } from './text-selection.js';
@@ -4208,7 +4209,7 @@ voiceIme.resume();
   const callAudioToggle = $('btn-voice-call-audio');
 
   const populateRefineBackends = (serverBackends = null) => {
-    const selected = fields.refineBackend.value || saved.refineBackend || 'cpu-lfm';
+    const selected = fields.refineBackend.value || saved.refineBackend || DEFAULT_VOICE_SETTINGS.refineBackend;
     const options = refineBackendOptions(serverBackends);
     const known = new Set(options.map((opt) => opt.value));
     if (selected && !known.has(selected)) {

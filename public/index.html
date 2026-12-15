@@ -110,7 +110,7 @@
     <link rel="modulepreload" href="/session-fullscreen.js" />
     <link rel="modulepreload" href="/hot-keywords.js" />
     <link rel="modulepreload" href="/research-sites.js" />
-    <link rel="modulepreload" href="/voice-ime.js?v=voice-transcribe2-3" />
+    <link rel="modulepreload" href="/voice-ime.js?v=voice-gemma-tidy-1" />
     <link rel="modulepreload" href="/selection-bubble.js" />
     <link rel="modulepreload" href="/session-dashboard.js?v=host-strip-1" />
     <link rel="modulepreload" href="/session-ui.js" />
@@ -885,7 +885,7 @@
                 <input class="settings-input" id="voice-refine-key" type="password" autocomplete="off" placeholder="不需要就留空">
               </label>
             </div>
-            <p class="settings-footnote" id="voice-help">按輸入框旁的麥克風開啟語音輸入，會一直收音到再按一次為止；開著時不跳出螢幕鍵盤。辨識使用 Komorebi 主機上的 Cohere Transcribe 2（2B Q5_K 純 CPU）。整理草稿開著時，每講完一句就重寫整份草稿（去贅字、補標點、套用改口），可自行在「整理模型」選主機上的模型（如 LFM3 2B CPU、Qwen4 35B GPU）或改用外部 OpenAI 相容／Anthropic（Claude）API，下一句立刻生效；整理模型沒開時，麥克風變橘色、輸入框寫「整理沒開，照原句輸入」，說的話照原句放進去。關掉就照聽到的直接放進輸入框，最快，主機忙時也不受影響。通話模式收音開著時，瀏覽器會先做回音消除、降噪與自動音量（iPhone 上就是講電話的收音）；關掉就是一般麥克風的原音，降噪交給 Komorebi 主機。設定只存在這個瀏覽器，API key 經由語音伺服器轉送。</p>
+            <p class="settings-footnote" id="voice-help">按輸入框旁的麥克風開啟語音輸入，會一直收音到再按一次為止；開著時不跳出螢幕鍵盤。辨識使用 Komorebi 主機上的 Cohere Transcribe 2（2B Q5_K 純 CPU）。整理草稿開著時，每講完一句就重寫整份草稿（去贅字、補標點、套用改口），可自行在「整理模型」選主機上的模型（預設 Gemma 4 E2B CPU，也有 LFM3 2B CPU、Qwen4 35B GPU）或改用外部 OpenAI 相容／Anthropic（Claude）API，下一句立刻生效；整理模型沒開時，麥克風變橘色、輸入框寫「整理沒開，照原句輸入」，說的話照原句放進去。關掉就照聽到的直接放進輸入框，最快，主機忙時也不受影響。通話模式收音開著時，瀏覽器會先做回音消除、降噪與自動音量（iPhone 上就是講電話的收音）；關掉就是一般麥克風的原音，降噪交給 Komorebi 主機。設定只存在這個瀏覽器，API key 經由語音伺服器轉送。</p>
           </section>
 
           <section class="settings-section" aria-labelledby="settings-account-title">
