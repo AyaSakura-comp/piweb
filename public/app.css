@@ -3515,8 +3515,7 @@ html.keyboard-shell .life-edge-hint {
 /* The voice draft while reading full screen (voice-float.js): the composer is
    away, so its text floats over the transcript's lower corner, the newest
    words last, on the composer's own surface with the listening ring. A finger
-   on it brings the composer back. The line along its foot fills while it
-   waits to send itself. */
+   on it brings the composer back. */
 .voice-float {
   position: absolute;
   z-index: 49;
@@ -3589,27 +3588,6 @@ html.keyboard-shell .life-edge-hint {
   mask-image: linear-gradient(to bottom, transparent, #000 1.1em);
 }
 
-.voice-float-timer {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 2px;
-  background: var(--accent);
-  transform: scaleX(0);
-  transform-origin: 0 50%;
-}
-
-.voice-float.counting .voice-float-timer {
-  animation: voice-float-count var(--voice-float-ms, 3000ms) linear forwards;
-}
-
-@keyframes voice-float-count {
-  to {
-    transform: scaleX(1);
-  }
-}
-
 /* "Jump to present" has the foot's middle: the draft sits above it. */
 .jump-live.visible ~ .voice-float {
   bottom: calc(60px + env(safe-area-inset-bottom) + var(--stream-player-h, 0px));
@@ -3620,13 +3598,6 @@ html.keyboard-shell .life-edge-hint {
   .voice-float.visible {
     transform: none;
     transition: none;
-  }
-
-  /* No filling line: a steady one says it is about to send. */
-  .voice-float.counting .voice-float-timer {
-    animation: none;
-    transform: none;
-    opacity: 0.55;
   }
 }
 

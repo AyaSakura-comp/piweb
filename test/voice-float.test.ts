@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { AUTO_SEND_MS, createVoiceFloat, floatState } from '../public/voice-float.js';
 
 // 2026-12-15 (iPhone, voice): 「全螢幕模式的時候語音輸入的文字可以稍微飄在旁邊讓我看一下…
-// 用手指去撥它一下，然後就可以做編輯，就跟我平常的輸入框一樣」, then 「然後它可以自動送出」.
+// 用手指去撥它一下，然後就可以做編輯，就跟我平常的輸入框一樣」, then 「然後它可以自動送出」, and after
+// seeing a 3 s wait with a filling line: 「好了就直接送出就好」 (no wait).
 
 /** As much of an element as voice-float.js uses. */
 function fakeElement() {
@@ -114,13 +115,13 @@ describe('the voice draft in full-screen reading', () => {
     h.enter();
     expect(h.el.classList.contains('visible')).toBe(true);
     expect(h.text()).toBe('先打好的草稿');
-    expect(h.el.attrs['aria-label']).toBe('語音草稿，點一下回到輸入框編輯');
-    expect(h.el.classList.contains('counting')).toBe(false);
+    expect(h.el.attrs['aria-label']).toBe('語音草稿，在全螢幕說完就自動送出；點一下回到輸入框編輯');
+    expect(h.float.counting).toBe(false);
     expect(h.pending()).toBe(0);
     expect(h.state.sent).toEqual([]);
   });
 
-  it('what is said in full screen sends itself once it has been quiet for the pause, once', () => {
+  it('what is said in full screen sends itself as soon as it has landed, once, and not inside voice input\'s own update', () => {
     const h = harness();
     h.enter();
     expect(h.el.classList.contains('visible')).toBe(false);
@@ -132,33 +133,71 @@ describe('the voice draft in full-screen reading', () => {
     // Heard, waiting for the clean-up.
     h.say({ live: '', text: '今天下午三點開會', busy: true });
     expect(h.pending()).toBe(0);
-    // Cleaned up: the pause starts, the line fills.
+    // Cleaned up: it goes at once (no wait), on its own turn of the event loop.
     h.say({ text: '今天下午三點開會。', busy: false });
-    expect(h.el.classList.contains('counting')).toBe(true);
-    expect(h.timers.at(-1)).toMatchObject({ ms: AUTO_SEND_MS, live: true });
-    expect(h.el.style.props['--voice-float-ms']).toBe(`${AUTO_SEND_MS}ms`);
-    expect(h.el.attrs['aria-label']).toContain('3 秒後自動送出');
+    expect(AUTO_SEND_MS).toBe(0);
+    expect(h.float.counting).toBe(true);
+    expect(h.timers.at(-1)).toMatchObject({ ms: 0, live: true });
+    expect(h.state.sent).toEqual([]);
     expect(h.elapse()).toBe(true);
     expect(h.state.sent).toEqual(['今天下午三點開會。']);
     // Sent: the box is empty, the draft is gone, nothing else is waiting.
     expect(h.el.classList.contains('visible')).toBe(false);
-    expect(h.el.classList.contains('counting')).toBe(false);
+    expect(h.float.counting).toBe(false);
     expect(h.pending()).toBe(0);
     // The next thing said is its own send.
     h.say({ text: '記得帶筆電。' });
-    expect(h.el.classList.contains('counting')).toBe(true);
+    expect(h.float.counting).toBe(true);
     h.elapse();
     expect(h.state.sent).toEqual(['今天下午三點開會。', '記得帶筆電。']);
   });
 
-  it('speaking again during the pause stops it; it starts over when that sentence has landed', () => {
+  // With no wait before the send, an edit made in full screen went out at once
+  // (test/e2e/voice-ime.spec.ts: words circled and deleted after a tap on the
+  // transcript). Only a sentence that was heard counts as said.
+  it('a draft only edited in full screen (words taken out or changed) is not sent; the next sentence said sends it', () => {
+    const h = harness();
+    h.say({ text: '明天下午三點開會。' });
+    h.enter();
+    h.say({ text: '明天三點開會。' });
+    expect(h.float.counting).toBe(false);
+    h.say({ text: '後天三點開會。' });
+    expect(h.float.counting).toBe(false);
+    expect(h.elapse()).toBe(false);
+    expect(h.state.sent).toEqual([]);
+
+    h.say({ live: '記得', busy: true });
+    h.say({ live: '', text: '後天三點開會。記得帶筆電。', busy: false });
+    expect(h.elapse()).toBe(true);
+    expect(h.state.sent).toEqual(['後天三點開會。記得帶筆電。']);
+  });
+
+  it('a sentence said before full screen whose clean-up lands after it began is not sent; the next one said there sends both', () => {
+    const h = harness();
+    h.say({ text: '今天下午三點開會', busy: true });
+    h.enter();
+    h.say({ text: '今天下午三點開會', busy: true });
+    h.say({ text: '今天下午三點開會。', busy: false });
+    expect(h.float.counting).toBe(false);
+    expect(h.elapse()).toBe(false);
+    expect(h.state.sent).toEqual([]);
+
+    h.say({ live: '記得帶' });
+    h.say({ live: '', text: '今天下午三點開會。記得帶筆電', busy: true });
+    expect(h.float.counting).toBe(false);
+    h.say({ text: '今天下午三點開會。記得帶筆電。', busy: false });
+    expect(h.elapse()).toBe(true);
+    expect(h.state.sent).toEqual(['今天下午三點開會。記得帶筆電。']);
+  });
+
+  it('speaking again before it went holds it back until that sentence has landed too', () => {
     const h = harness();
     h.enter();
     h.say({ text: '今天下午三點開會。' });
     expect(h.pending()).toBe(1);
     h.say({ live: '記得', busy: true });
     expect(h.pending()).toBe(0);
-    expect(h.el.classList.contains('counting')).toBe(false);
+    expect(h.float.counting).toBe(false);
     expect(h.state.sent).toEqual([]);
     h.say({ live: '', text: '今天下午三點開會。記得帶筆電。', busy: false });
     expect(h.pending()).toBe(1);
@@ -167,11 +206,12 @@ describe('the voice draft in full-screen reading', () => {
     expect(h.state.sent).toEqual(['今天下午三點開會。記得帶筆電。']);
   });
 
-  it('a finger on it (tap or flick) stops the pause and brings the composer back; the draft stays', () => {
+  it('a finger on it (tap or flick) brings the composer back and nothing is sent; the draft stays', () => {
     const h = harness();
     h.enter();
-    h.say({ text: '今天下午三點開會。' });
-    expect(h.pending()).toBe(1);
+    // While the sentence is still being heard (once it has landed it is sent at once).
+    h.say({ text: '今天下午三點開會。', live: '記得', busy: true });
+    expect(h.pending()).toBe(0);
     h.el.fire('pointerdown', { pointerType: 'touch' });
     h.el.fire('pointerup', { pointerType: 'touch' });
     h.el.fire('click'); // the click the browser adds after the touch
@@ -179,6 +219,9 @@ describe('the voice draft in full-screen reading', () => {
     expect(h.pending()).toBe(0);
     expect(h.el.classList.contains('visible')).toBe(false);
     expect(h.voice.text).toBe('今天下午三點開會。');
+    // The sentence lands in the composer: back there, nothing sends itself.
+    h.say({ text: '今天下午三點開會。記得帶筆電。', live: '', busy: false });
+    expect(h.pending()).toBe(0);
     expect(h.state.sent).toEqual([]);
     // Edited, then read full screen again: still not sent until voice adds to it.
     h.say({ text: '今天下午四點開會。' });
@@ -193,7 +236,7 @@ describe('the voice draft in full-screen reading', () => {
     expect(h.state.pokes).toBe(3);
   });
 
-  it('leaving full screen stops the pause; with 全螢幕自動送出 off it only floats', () => {
+  it('leaving full screen before it went keeps it; with 全螢幕自動送出 off it only floats', () => {
     const h = harness();
     h.enter();
     h.say({ text: '今天下午三點開會。' });
@@ -207,9 +250,10 @@ describe('the voice draft in full-screen reading', () => {
     off.enter();
     off.say({ text: '今天下午三點開會。' });
     expect(off.el.classList.contains('visible')).toBe(true);
-    expect(off.el.classList.contains('counting')).toBe(false);
+    expect(off.float.counting).toBe(false);
+    expect(off.el.attrs['aria-label']).toBe('語音草稿，點一下回到輸入框編輯');
     expect(off.pending()).toBe(0);
-    // Turned on in Settings while it floats: the pause starts.
+    // Turned on in Settings while it floats: it goes.
     off.state.autoSend = true;
     off.float.update();
     expect(off.pending()).toBe(1);

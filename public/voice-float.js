@@ -2,19 +2,23 @@
 // the draft in full-screen reading"). Full screen puts the composer away, so
 // what is being dictated could not be seen: it floats over the transcript's
 // lower corner instead, the newest words last. A finger on it brings the
-// composer back, where it is edited as always. A few seconds after the last
-// sentence has landed, it sends itself (Settings → 全螢幕自動送出).
+// composer back, where it is edited as always. As soon as a sentence said
+// there has landed (heard and cleaned up), the draft sends itself (Settings →
+// 全螢幕自動送出). There was a 3 s wait with a filling line at first; the owner
+// asked for none the same day (2026-12-15: 「好了就直接送出就好」).
 //
 // It only shows the composer's text (voice-ime.js writes it); it keeps none.
 
-/** The quiet after the last sentence (and its clean-up) before the draft sends itself. */
-export const AUTO_SEND_MS = 3000;
+/** How long a landed draft waits before it sends itself: not at all. The send
+ *  still runs on its own turn of the event loop, never inside voice input's
+ *  own update (it takes the draft back out of the box). */
+export const AUTO_SEND_MS = 0;
 
 /**
  * What the draft is doing, from what voice input says of it:
  * - `visible`: full screen, voice input writing this chat's box, something in it;
  * - `counting`: also something was said since full screen began, nothing is
- *   being heard or cleaned up, and sending by itself is on.
+ *   being heard or cleaned up, and sending by itself is on: it is about to go.
  */
 export function floatState({ fullscreen, voice, input, spoken, autoSend }) {
   const mine = Boolean(fullscreen && voice?.on && voice.target === input);
@@ -49,17 +53,19 @@ export function createVoiceFloat({
   const live = doc.createElement('span');
   live.className = 'voice-preedit listening';
   body.append(draft, live);
-  const line = doc.createElement('i');
-  line.className = 'voice-float-timer';
-  line.setAttribute('aria-hidden', 'true');
-  el.append(body, line);
+  el.append(body);
   host.append(el);
 
   let fullscreen = false;
-  // What the box held when full screen began, or at the last look: a draft
-  // that was already there is not sent; one voice has added to since is.
+  // Said in full screen: a sentence was seen being heard or cleaned up there,
+  // or the draft grew at its end. A draft that was already in the box is not
+  // sent, and neither is one that was only edited there (words circled and
+  // deleted: with no wait before the send, that edit went out at once).
   let seen = '';
   let spoken = false;
+  // A sentence said before full screen whose clean-up had yet to land when it
+  // began: part of the draft that was already there, so its landing is not sent.
+  let carried = false;
   let timer = 0;
   let counting = false;
   let height = 0;
@@ -67,19 +73,12 @@ export function createVoiceFloat({
   function stopCount() {
     if (timer) clearTimer(timer);
     timer = 0;
-    if (!counting) return;
     counting = false;
-    el.classList.remove('counting');
   }
 
   function startCount() {
     if (counting) return;
     counting = true;
-    el.style.setProperty('--voice-float-ms', `${AUTO_SEND_MS}ms`);
-    // Restart the line from empty, also right after a count that was stopped.
-    el.classList.remove('counting');
-    void el.offsetWidth;
-    el.classList.add('counting');
     timer = setTimer(() => {
       timer = 0;
       const voice = voiceIme.state;
@@ -94,15 +93,18 @@ export function createVoiceFloat({
 
   function update(voice = voiceIme.state) {
     const active = Boolean(isFullscreen());
-    const value = voice.target === input ? `${voice.text}${voice.live}` : '';
+    const mine = voice.target === input;
+    const text = mine ? voice.text : '';
     if (active !== fullscreen) {
       fullscreen = active;
-      seen = value;
       spoken = false;
-    } else if (fullscreen && value !== seen) {
-      seen = value;
-      if (value.trim()) spoken = true;
+      carried = Boolean(active && mine && voice.busy);
+    } else if (fullscreen && mine && voice.on) {
+      if (voice.live) spoken = true;
+      else if (carried) carried = Boolean(voice.busy);
+      else if (voice.busy || (text.length > seen.length && text.startsWith(seen))) spoken = true;
     }
+    seen = text;
     const state = floatState({ fullscreen, voice, input, spoken, autoSend: autoSend() });
     if (state.visible) {
       if (draft.textContent !== voice.text) draft.textContent = voice.text;
@@ -114,8 +116,8 @@ export function createVoiceFloat({
     el.classList.toggle('visible', state.visible);
     el.setAttribute('aria-hidden', String(!state.visible));
     el.tabIndex = state.visible ? 0 : -1;
-    const label = state.counting
-      ? `語音草稿，停頓 ${AUTO_SEND_MS / 1000} 秒後自動送出；點一下回到輸入框編輯`
+    const label = autoSend()
+      ? '語音草稿，在全螢幕說完就自動送出；點一下回到輸入框編輯'
       : '語音草稿，點一下回到輸入框編輯';
     el.setAttribute('aria-label', label);
     el.title = label;

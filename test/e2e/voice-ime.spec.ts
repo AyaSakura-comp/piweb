@@ -1390,6 +1390,7 @@ test('repeated on/off toggling and reopening after idle close keep one microphon
 
 // 2026-12-15 (iPhone, voice): 「全螢幕模式的時候語音輸入的文字可以稍微飄在旁邊讓我看一下…
 // 用手指去撥它一下，然後就可以做編輯，就跟我平常的輸入框一樣」, then 「然後它可以自動送出」.
+// After seeing a 3 s wait before the send: 「好了就直接送出就好」 (no wait).
 const readingEvents = Array.from({ length: 6 }, (_, i) => [
   { role: 'user', content: `第 ${i + 1} 題：這一輪跑得怎麼樣？` },
   {
@@ -1419,6 +1420,9 @@ async function readingChat(page: Page, theme: 'dark' | 'light' = 'dark', setting
   return sent;
 }
 
+// Heard but not cleaned up yet: long enough to fill the floating draft's three lines.
+const HEARD_LONG = '嗯記得帶筆電還有那個上次說的那份報告也一起帶來然後就是會議室改在三樓不是二樓喔然後大家記得準時';
+
 test('full screen: the voice draft floats in the lower corner and a finger on it brings the composer back to edit', async ({
   page,
 }, info) => {
@@ -1426,7 +1430,7 @@ test('full screen: the voice draft floats in the lower corner and a finger on it
   page.on('pageerror', (e) => errors.push(e.message));
   const server = await fakeKomorebi(page, [
     '今天下午三點開會。',
-    ['嗯記得帶筆電還有那個', '記得帶筆電，還有上次說的那份報告也一起帶來，會議室改在三樓。'],
+    [HEARD_LONG, '記得帶筆電，還有上次說的那份報告也一起帶來，會議室改在三樓。'],
   ]);
   const sent = await readingChat(page);
   const app = page.locator('#app');
@@ -1443,9 +1447,16 @@ test('full screen: the voice draft floats in the lower corner and a finger on it
   await expect(page.locator('#composer-wrap')).toBeHidden();
   await expect(float).toBeVisible();
   await expect(float).toHaveText('今天下午三點開會。');
-  await expect(float).toHaveAttribute('aria-label', '語音草稿，點一下回到輸入框編輯');
+  await expect(float).toHaveAttribute('aria-label', '語音草稿，在全螢幕說完就自動送出；點一下回到輸入框編輯');
   // In the lower corner, inside the screen, a finger-sized target, clear of the edge.
   const view = page.viewportSize()!;
+  // It slides in over 220 ms: measured once it has come to rest.
+  await expect
+    .poll(async () => {
+      const at = (await float.boundingBox())!;
+      return Math.round(view.height - (at.y + at.height));
+    })
+    .toBe(12);
   const box = (await float.boundingBox())!;
   expect(view.width - (box.x + box.width)).toBeCloseTo(12, 0);
   expect(view.height - (box.y + box.height)).toBeCloseTo(12, 0);
@@ -1455,48 +1466,52 @@ test('full screen: the voice draft floats in the lower corner and a finger on it
   const lastLine = (await page.getByText('第二段 6').boundingBox())!;
   expect(lastLine.y + lastLine.height).toBeLessThanOrEqual(box.y);
   // The draft was there before full screen: it is not sent by itself.
-  await expect(float).not.toHaveClass(/counting/);
-  await page.waitForTimeout(3400);
+  await page.waitForTimeout(1200);
   expect(sent).toHaveLength(0);
   await page.screenshot({ path: info.outputPath('float-draft.png') });
 
-  // The next sentence shows while it is heard, then lands rewritten; the pause starts.
+  // The next sentence shows while it is heard and while it waits for its clean-up.
+  server.holdRewrites = true;
   server.allowed = 2;
   await expect(float.locator('.voice-preedit')).toHaveText('嗯記得帶');
-  await expect(float).not.toHaveClass(/counting/);
   await page.screenshot({ path: info.outputPath('float-hearing.png') });
-  await expect(float).toHaveText(/三樓。$/);
-  await expect(float).toHaveClass(/counting/);
-  await expect(float).toHaveAttribute('aria-label', /3 秒後自動送出/);
-  await page.waitForTimeout(900);
-  await page.screenshot({ path: info.outputPath('float-counting.png') });
-  // Still within the screen with a long draft: three lines at most.
+  await expect(float).toHaveText(`今天下午三點開會。${HEARD_LONG}`);
+  expect(sent).toHaveLength(0);
+  // A long draft: within the screen, three lines at most, the transcript's last line above it.
   const grown = (await float.boundingBox())!;
   expect(grown.x).toBeGreaterThanOrEqual(12);
   expect(grown.width).toBeLessThanOrEqual(340);
+  expect(grown.height).toBeGreaterThan(box.height);
   expect(grown.height).toBeLessThanOrEqual(3 * 14 * 1.4 + 16 + 1);
   const lastNow = (await page.getByText('第二段 6').boundingBox())!;
   expect(lastNow.y + lastNow.height).toBeLessThanOrEqual(grown.y);
+  await page.screenshot({ path: info.outputPath('float-long.png') });
 
-  // A finger on it: no send, the composer is back with the draft to edit.
+  // A finger on it before it has landed: the composer is back with the draft to edit, nothing is sent.
   await float.tap();
   await expect(app).not.toHaveClass(/session-fullscreen/);
   await expect(page.locator('#composer-wrap')).toBeVisible();
   await expect(float).toBeHidden();
+  server.flush();
   await expect(input).toHaveValue(/^今天下午三點開會。記得帶筆電.*三樓。$/);
   // The room it took at the transcript's foot is given back.
   await expect
     .poll(() => page.evaluate(() => getComputedStyle(document.querySelector('.main')!).getPropertyValue('--voice-float-room')))
     .toBe('');
-  await page.waitForTimeout(3400);
+  await page.waitForTimeout(1200);
   expect(sent).toHaveLength(0);
   expect(errors).toEqual([]);
 });
 
-test('full screen: what is said sends itself after the pause; with 全螢幕自動送出 off it only floats', async ({
+test('full screen: what is said sends itself as soon as it has landed; with 全螢幕自動送出 off it only floats', async ({
   page,
 }, info) => {
-  const server = await fakeKomorebi(page, ['今天下午三點開會。', '記得帶筆電。']);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const server = await fakeKomorebi(page, [
+    '今天下午三點開會。',
+    ['嗯記得帶筆電還有那個', '記得帶筆電，還有上次說的那份報告也一起帶來，會議室改在三樓。'],
+  ]);
   server.allowed = 0;
   const sent = await readingChat(page, 'light');
   const app = page.locator('#app');
@@ -1509,17 +1524,18 @@ test('full screen: what is said sends itself after the pause; with 全螢幕自�
   await expect(app).toHaveClass(/session-fullscreen/);
   await expect(float).toBeHidden();
 
+  // Heard: it floats, and is not sent before its clean-up has landed.
+  server.holdRewrites = true;
   server.allowed = 1;
-  await expect(float).toBeVisible();
   await expect(float).toHaveText('今天下午三點開會。');
-  await expect(float).toHaveClass(/counting/);
-  const landed = Date.now();
+  await page.screenshot({ path: info.outputPath('float-heard-light.png') });
+  await page.waitForTimeout(600);
   expect(sent).toHaveLength(0);
-  await page.waitForTimeout(1200);
-  await page.screenshot({ path: info.outputPath('float-counting-light.png') });
-  await expect.poll(() => sent.length, { timeout: 6000 }).toBe(1);
-  // Not before the pause is over.
-  expect(Date.now() - landed).toBeGreaterThanOrEqual(2700);
+  // Landed: sent at once, with no wait.
+  const landed = Date.now();
+  server.flush();
+  await expect.poll(() => sent.length, { timeout: 2000, intervals: [20] }).toBe(1);
+  expect(Date.now() - landed).toBeLessThan(700);
   expect(sent[0]).toMatchObject({ jid: 'web:voice', text: '今天下午三點開會。' });
   // Sent: still reading full screen, the draft is gone, the box is empty.
   await expect(app).toHaveClass(/session-fullscreen/);
@@ -1527,6 +1543,7 @@ test('full screen: what is said sends itself after the pause; with 全螢幕自�
   await expect(page.locator('#input')).toHaveValue('');
 
   // Off in Settings: the next sentence floats and stays.
+  server.holdRewrites = false;
   await page.evaluate(() => (document.getElementById('settings-dialog') as HTMLDialogElement).showModal());
   const toggle = page.locator('#btn-voice-auto-send');
   await expect(toggle).toHaveAttribute('aria-checked', 'true');
@@ -1539,8 +1556,10 @@ test('full screen: what is said sends itself after the pause; with 全螢幕自�
   ).toBe(false);
   await page.evaluate(() => (document.getElementById('settings-dialog') as HTMLDialogElement).close());
   server.allowed = 2;
-  await expect(float).toHaveText('記得帶筆電。');
-  await expect(float).not.toHaveClass(/counting/);
-  await page.waitForTimeout(3400);
+  await expect(float).toHaveText(/三樓。$/);
+  await expect(float).toHaveAttribute('aria-label', '語音草稿，點一下回到輸入框編輯');
+  await page.screenshot({ path: info.outputPath('float-off-light.png') });
+  await page.waitForTimeout(1200);
   expect(sent).toHaveLength(1);
+  expect(errors).toEqual([]);
 });

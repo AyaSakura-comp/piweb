@@ -3762,8 +3762,8 @@ const sessionFullscreen = createSessionFullscreen({
   onChange: () => voiceFloat?.update(),
 });
 // Full screen puts the composer away: the voice draft floats over the
-// transcript instead, a finger on it brings the composer back, and a few
-// seconds after the last sentence it sends itself (DESIGN.md "Voice input: the
+// transcript instead, a finger on it brings the composer back, and what is
+// said there sends itself once it has landed (DESIGN.md "Voice input: the
 // draft in full-screen reading").
 let voiceFloatRoomTimer = 0;
 const voiceFloat = createVoiceFloat({

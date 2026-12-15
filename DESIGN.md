@@ -362,7 +362,8 @@ its first line until the finger is a line away. See [voice input](docs/voice-inp
 
 Full-screen reading puts the composer away, so what is being dictated could not
 be seen (iPhone, 2026-12-15: 「全螢幕模式的時候語音輸入的文字可以稍微飄在旁邊讓我看一下…用手指去撥它一下，
-然後就可以做編輯，就跟我平常的輸入框一樣」, then 「然後它可以自動送出」). While the chat is full screen, voice
+然後就可以做編輯，就跟我平常的輸入框一樣」, then 「然後它可以自動送出」, then, after a first version that waited
+3 s, 「好了就直接送出就好」). While the chat is full screen, voice
 input is on and this chat's box has text, that text floats over the transcript's
 lower right corner (`public/voice-float.js`, `.voice-float` in `app.css`).
 
@@ -382,13 +383,15 @@ lower right corner (`public/voice-float.js`, `.voice-float` in `app.css`).
   leaves full screen: the composer slides back with the draft, which is edited
   there as always. It is the only control: no close button, no second editor.
 - **It sends itself** (Settings → 語音輸入 → 全螢幕自動送出, on by default): once
-  something was said in full screen, nothing is being heard or cleaned up, and
-  3 s have passed, the draft is sent exactly as Send would. A 2px `--accent`
-  line along the card's foot fills over those 3 s (reduced motion: a steady
-  line at 55%). Speaking again empties the line and it starts over when that
-  sentence has landed; a finger on the card stops it. A draft that was already
-  in the box when full screen began is not sent until voice adds to it. After
-  the send the chat stays full screen. Off, the draft only floats.
+  something was said in full screen and nothing is being heard or cleaned up
+  any more, the draft is sent exactly as Send would, at once: no wait, no
+  countdown line (`AUTO_SEND_MS` 0). So the card shows a sentence only while
+  it is heard and cleaned up, and a finger on it in that time keeps the draft
+  for editing (nothing is sent). Sentences said without a pause go as one
+  message; a pause long enough for the clean-up to land ends the message. A
+  draft that was already in the box when full screen began is not sent until
+  voice adds to it. After the send the chat stays full screen. Off, the draft
+  only floats.
 - The main chat and Life, like full screen itself; not Dashboard panes.
 
 ## Composer: continue
