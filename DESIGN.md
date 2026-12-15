@@ -358,6 +358,39 @@ vertical strokes still scroll. While voice input is on the box handles touches
 itself (no iOS edit menu or loupe: a tap places the caret), and a stroke stays on
 its first line until the finger is a line away. See [voice input](docs/voice-input.md).
 
+## Voice input: the draft in full-screen reading
+
+Full-screen reading puts the composer away, so what is being dictated could not
+be seen (iPhone, 2026-12-15: 「全螢幕模式的時候語音輸入的文字可以稍微飄在旁邊讓我看一下…用手指去撥它一下，
+然後就可以做編輯，就跟我平常的輸入框一樣」, then 「然後它可以自動送出」). While the chat is full screen, voice
+input is on and this chat's box has text, that text floats over the transcript's
+lower right corner (`public/voice-float.js`, `.voice-float` in `app.css`).
+
+- **Surface**: the composer's own (`--bg-input`, 10px radius) with the
+  listening ring (inset 1px, 45% `--accent`) and "Jump to present"'s shadow;
+  12px from the right and bottom edges (safe areas added), at most
+  `min(100% − 24px, 340px)` wide, at least 44px tall. 14px text, three lines
+  at most with the newest words last; a longer draft fades out at its top. The
+  sentence being heard is drawn as in the box (`.voice-preedit`: dim,
+  underlined, blinking caret). It slides in and out with the chrome's curves
+  (220ms in, 140ms out; none with reduced motion).
+- **It covers nothing that is being read**: the transcript gets that much room
+  at its foot, and one at its newest message stays there, so the last line
+  sits above the draft. "Jump to present" keeps the foot's middle; the draft
+  sits above it while it shows.
+- **A finger on it** (a tap or a flick alike; a click, Enter or Space too)
+  leaves full screen: the composer slides back with the draft, which is edited
+  there as always. It is the only control: no close button, no second editor.
+- **It sends itself** (Settings → 語音輸入 → 全螢幕自動送出, on by default): once
+  something was said in full screen, nothing is being heard or cleaned up, and
+  3 s have passed, the draft is sent exactly as Send would. A 2px `--accent`
+  line along the card's foot fills over those 3 s (reduced motion: a steady
+  line at 55%). Speaking again empties the line and it starts over when that
+  sentence has landed; a finger on the card stops it. A draft that was already
+  in the box when full screen began is not sent until voice adds to it. After
+  the send the chat stays full screen. Off, the draft only floats.
+- The main chat and Life, like full screen itself; not Dashboard panes.
+
 ## Composer: continue
 
 A borderless ⏩ button (`#btn-continue`, two outline triangles, `--text-dim`
@@ -920,6 +953,8 @@ tap is the gesture, as in a reader.
   ignored, so a double tap is not two.
 - The main chat and Life; not the BTW view or Dashboard panes. Switching
   sessions leaves full screen. Reduced motion switches at once.
+- With voice input on, the draft floats over the lower corner meanwhile: see
+  "Voice input: the draft in full-screen reading".
 - Messages get their hover tint only with a real hover (`@media (hover:
   hover)`): iOS left it on the last tapped message.
 

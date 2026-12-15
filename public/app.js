@@ -42,7 +42,8 @@ import {
   readVoiceSettings,
   refineBackendOptions,
   saveVoiceSettings,
-} from './voice-ime.js?v=voice-gemma-tidy-1';
+} from './voice-ime.js?v=voice-float-1';
+import { createVoiceFloat } from './voice-float.js';
 import { createSessionDashboard } from './session-dashboard.js?v=host-strip-1';
 import { bindCodeCopy } from './message-copy.js';
 import { bindCustomSelection, quotePreview, selectedTranscriptText } from './text-selection.js';
@@ -3758,6 +3759,38 @@ const sessionFullscreen = createSessionFullscreen({
   // screen has already released a held prompt; a turn that merely still
   // exists must not stop the newest line riding down (iPhone 2026-10-31).
   followsTail: () => isNearBottom() && !promptTurnScroll.holding,
+  onChange: () => voiceFloat?.update(),
+});
+// Full screen puts the composer away: the voice draft floats over the
+// transcript instead, a finger on it brings the composer back, and a few
+// seconds after the last sentence it sends itself (DESIGN.md "Voice input: the
+// draft in full-screen reading").
+let voiceFloatRoomTimer = 0;
+const voiceFloat = createVoiceFloat({
+  host: document.querySelector('.main'),
+  input: $('input'),
+  voiceIme,
+  isFullscreen: () => sessionFullscreen.active,
+  autoSend: () => readVoiceSettings().autoSend,
+  onPoke: () => sessionFullscreen.exit(),
+  send: () => $('composer').requestSubmit(),
+  // The transcript's last line stays readable above it: room at the foot, and
+  // a transcript at its newest message stays there. Leaving full screen, the
+  // room goes only once the composer is back over it (nothing jumps meanwhile).
+  onHeight: (height) => {
+    const main = document.querySelector('.main');
+    clearTimeout(voiceFloatRoomTimer);
+    if (!height && !sessionFullscreen.active) {
+      voiceFloatRoomTimer = setTimeout(() => {
+        if (!sessionFullscreen.active) main.style.removeProperty('--voice-float-room');
+      }, 300);
+      return;
+    }
+    const tail = isNearBottom() && !promptTurnScroll.holding;
+    if (height) main.style.setProperty('--voice-float-room', `${height + 8}px`);
+    else main.style.removeProperty('--voice-float-room');
+    if (tail && height) $('messages').scrollTop = $('messages').scrollHeight;
+  },
 });
 const TRANSCRIPT_TAP_OWNERS =
   'a, button, input, textarea, select, summary, label, img, video, audio, iframe, [role="button"], [contenteditable], [data-stream-url]';
@@ -4205,8 +4238,10 @@ voiceIme.resume();
   const saved = readVoiceSettings();
   let tidy = saved.tidy;
   let callAudio = saved.callAudio;
+  let autoSend = saved.autoSend;
   const tidyToggle = $('btn-voice-tidy');
   const callAudioToggle = $('btn-voice-call-audio');
+  const autoSendToggle = $('btn-voice-auto-send');
 
   const populateRefineBackends = (serverBackends = null) => {
     const selected = fields.refineBackend.value || saved.refineBackend || DEFAULT_VOICE_SETTINGS.refineBackend;
@@ -4259,6 +4294,11 @@ voiceIme.resume();
     callAudioToggle.setAttribute('aria-label', `通話模式收音，${callAudio ? '開啟' : '關閉'}`);
     callAudioToggle.querySelector('.settings-toggle').dataset.state = callAudio ? 'on' : 'off';
   };
+  const renderAutoSend = () => {
+    autoSendToggle.setAttribute('aria-checked', String(autoSend));
+    autoSendToggle.setAttribute('aria-label', `全螢幕自動送出，${autoSend ? '開啟' : '關閉'}`);
+    autoSendToggle.querySelector('.settings-toggle').dataset.state = autoSend ? 'on' : 'off';
+  };
   const renderTidy = () => {
     tidyToggle.setAttribute('aria-checked', String(tidy));
     tidyToggle.setAttribute('aria-label', `整理草稿，${tidy ? '開啟' : '關閉'}`);
@@ -4295,7 +4335,7 @@ voiceIme.resume();
       Object.entries(fields).map(([key, f]) => [key, f.value.trim()]),
     );
     if (!next.url) delete next.url;
-    saveVoiceSettings({ ...next, tidy, callAudio });
+    saveVoiceSettings({ ...next, tidy, callAudio, autoSend });
     voiceIme.reconfigure();
   };
   fields.refineBackend.addEventListener('change', () => {
@@ -4322,8 +4362,16 @@ voiceIme.resume();
     renderCallAudio();
     save();
   });
+  // In full-screen reading, a draft voice has added to sends itself after a pause.
+  autoSendToggle.addEventListener('click', () => {
+    autoSend = !autoSend;
+    renderAutoSend();
+    save();
+    voiceFloat.update();
+  });
   renderTidy();
   renderCallAudio();
+  renderAutoSend();
 }
 const COMPOSER_LAYOUT_GUARD_MS = 600;
 const COMPOSER_VIEWPORT_SETTLE_MS = 180;

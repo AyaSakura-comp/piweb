@@ -108,9 +108,10 @@
     <link rel="modulepreload" href="/prompt-pin.js" />
     <link rel="modulepreload" href="/usage-report.js" />
     <link rel="modulepreload" href="/session-fullscreen.js" />
+    <link rel="modulepreload" href="/voice-float.js" />
     <link rel="modulepreload" href="/hot-keywords.js" />
     <link rel="modulepreload" href="/research-sites.js" />
-    <link rel="modulepreload" href="/voice-ime.js?v=voice-gemma-tidy-1" />
+    <link rel="modulepreload" href="/voice-ime.js?v=voice-float-1" />
     <link rel="modulepreload" href="/selection-bubble.js" />
     <link rel="modulepreload" href="/session-dashboard.js?v=host-strip-1" />
     <link rel="modulepreload" href="/session-ui.js" />
@@ -864,6 +865,11 @@
                 <span class="settings-row-label">通話模式收音</span>
                 <span class="settings-toggle" data-state="on" aria-hidden="true"></span>
               </button>
+              <button class="settings-row" id="btn-voice-auto-send" type="button" role="switch" aria-checked="true" aria-label="全螢幕自動送出，開啟" aria-describedby="voice-help">
+                <span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 10 14M21 3l-7 18-4-7-7-4 18-7z" /></svg></span>
+                <span class="settings-row-label">全螢幕自動送出</span>
+                <span class="settings-toggle" data-state="on" aria-hidden="true"></span>
+              </button>
               <label class="settings-row settings-field" for="voice-refine-backend">
                 <span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3zM4 7.5l8 4.5 8-4.5M12 12v9" /></svg></span>
                 <span class="settings-row-label">整理模型</span>
@@ -885,7 +891,7 @@
                 <input class="settings-input" id="voice-refine-key" type="password" autocomplete="off" placeholder="不需要就留空">
               </label>
             </div>
-            <p class="settings-footnote" id="voice-help">按輸入框旁的麥克風開啟語音輸入，會一直收音到再按一次為止；開著時不跳出螢幕鍵盤。辨識使用 Komorebi 主機上的 Cohere Transcribe 2（2B Q5_K 純 CPU）。整理草稿開著時，每講完一句就重寫整份草稿（去贅字、補標點、套用改口），可自行在「整理模型」選主機上的模型（預設 Gemma 4 E2B CPU，也有 LFM3 2B CPU、Qwen4 35B GPU）或改用外部 OpenAI 相容／Anthropic（Claude）API，下一句立刻生效；整理模型沒開時，麥克風變橘色、輸入框寫「整理沒開，照原句輸入」，說的話照原句放進去。關掉就照聽到的直接放進輸入框，最快，主機忙時也不受影響。通話模式收音開著時，瀏覽器會先做回音消除、降噪與自動音量（iPhone 上就是講電話的收音）；關掉就是一般麥克風的原音，降噪交給 Komorebi 主機。設定只存在這個瀏覽器，API key 經由語音伺服器轉送。</p>
+            <p class="settings-footnote" id="voice-help">按輸入框旁的麥克風開啟語音輸入，會一直收音到再按一次為止；開著時不跳出螢幕鍵盤。辨識使用 Komorebi 主機上的 Cohere Transcribe 2（2B Q5_K 純 CPU）。整理草稿開著時，每講完一句就重寫整份草稿（去贅字、補標點、套用改口），可自行在「整理模型」選主機上的模型（預設 Gemma 4 E2B CPU，也有 LFM3 2B CPU、Qwen4 35B GPU）或改用外部 OpenAI 相容／Anthropic（Claude）API，下一句立刻生效；整理模型沒開時，麥克風變橘色、輸入框寫「整理沒開，照原句輸入」，說的話照原句放進去。關掉就照聽到的直接放進輸入框，最快，主機忙時也不受影響。通話模式收音開著時，瀏覽器會先做回音消除、降噪與自動音量（iPhone 上就是講電話的收音）；關掉就是一般麥克風的原音，降噪交給 Komorebi 主機。點對話進入全螢幕閱讀時，語音草稿會浮在右下角，點一下就回到輸入框編輯；「全螢幕自動送出」開著時，在全螢幕裡說完話、停頓 3 秒就自動送出（進全螢幕前就在輸入框裡的草稿不會自己送）。設定只存在這個瀏覽器，API key 經由語音伺服器轉送。</p>
           </section>
 
           <section class="settings-section" aria-labelledby="settings-account-title">

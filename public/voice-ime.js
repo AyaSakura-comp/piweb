@@ -88,6 +88,10 @@ export const DEFAULT_VOICE_SETTINGS = Object.freeze({
   // (getUserMedia). On an iPhone they record like a phone call; off, the mic
   // records as is and Komorebi's own denoiser does the cleaning.
   callAudio: true,
+  // Full-screen reading hides the composer: the draft floats over the
+  // transcript (voice-float.js) and, a few seconds after the last sentence,
+  // sends itself. Off, it only floats.
+  autoSend: true,
   // Clean-up model choice: a Komorebi server backend id (e.g. 'cpu-e2b', 'qwen4-35b',
   // 'cpu-lfm', 'npu-lfm', 'npu-e2b', 'gpu'), 'openai' (custom OpenAI-compatible API),
   // or 'anthropic' (Claude API). Gemma 4 E2B on the CPU since 2026-12-15
@@ -462,6 +466,23 @@ export function createVoiceIme({
     on = false;
   }
 
+  // Who else shows the draft (voice-float.js): told after every change.
+  const watchers = new Set();
+  const snapshot = () => ({
+    on,
+    listening: Boolean(dictation?.listening),
+    target,
+    text: shown.text,
+    live: shown.live,
+    // A sentence being heard or waiting for its clean-up.
+    busy: Boolean(dictation?.busy),
+  });
+  function notify() {
+    if (!watchers.size) return;
+    const state = snapshot();
+    for (const watcher of watchers) watcher(state);
+  }
+
   function persist() {
     try {
       storage.setItem(MODE_KEY, on ? 'on' : 'off');
@@ -528,6 +549,7 @@ export function createVoiceIme({
         for (const bar of entry.bars) bar.style.removeProperty('--h');
       }
     }
+    notify();
   }
 
   function render({ text, live }) {
@@ -1224,6 +1246,15 @@ export function createVoiceIme({
     get listening() {
       return Boolean(dictation?.listening);
     },
+    /** The draft as the box shows it: { on, listening, target, text, live, busy }. */
+    get state() {
+      return snapshot();
+    },
+    /** Call `watcher(state)` after every change to it; returns how to stop. */
+    watch(watcher) {
+      watchers.add(watcher);
+      return () => watchers.delete(watcher);
+    },
     /** Add the mic button to a composer. `frame` glows; `before` is where the
      *  button goes; `onRender` runs after voice writes the box (autoGrow). */
     register(textarea, { frame, before, onRender }) {
@@ -1304,6 +1335,7 @@ export function createVoiceIme({
         // be rewritten from the old draft.
         dictation.syncDraft();
         decorate();
+        notify();
       });
       textarea.addEventListener('scroll', () => {
         if (!mirror.hidden) mirror.scrollTop = textarea.scrollTop;
@@ -1327,6 +1359,7 @@ export function createVoiceIme({
       shown = { text: textarea.value, live: '', value: textarea.value };
       dictation.setText(textarea.value);
       decorate();
+      notify();
     },
     /**
      * Before sending from `textarea`: finish the sentence being spoken, wait for
@@ -1360,6 +1393,7 @@ export function createVoiceIme({
       textarea.value = '';
       shown = { text: '', live: '', value: '' };
       d.emit();
+      notify();
       return text;
     },
     /** The settings changed: a new server reconnects, a new clean-up model

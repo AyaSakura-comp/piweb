@@ -1,0 +1,245 @@
+import { describe, expect, it } from 'vitest';
+import { AUTO_SEND_MS, createVoiceFloat, floatState } from '../public/voice-float.js';
+
+// 2026-12-15 (iPhone, voice): 「全螢幕模式的時候語音輸入的文字可以稍微飄在旁邊讓我看一下…
+// 用手指去撥它一下，然後就可以做編輯，就跟我平常的輸入框一樣」, then 「然後它可以自動送出」.
+
+/** As much of an element as voice-float.js uses. */
+function fakeElement() {
+  const classes = new Set<string>();
+  const listeners = new Map<string, Array<(event: any) => void>>();
+  const el: any = {
+    className: '',
+    textContent: '',
+    hidden: false,
+    tabIndex: 0,
+    title: '',
+    scrollHeight: 0,
+    clientHeight: 0,
+    offsetWidth: 0,
+    children: [] as any[],
+    attrs: {} as Record<string, string>,
+    style: { props: {} as Record<string, string>, setProperty(k: string, v: string) { this.props[k] = v; } },
+    classList: {
+      add: (c: string) => void classes.add(c),
+      remove: (c: string) => void classes.delete(c),
+      contains: (c: string) => classes.has(c),
+      toggle: (c: string, on: boolean) => void (on ? classes.add(c) : classes.delete(c)),
+    },
+    setAttribute(k: string, v: string) { this.attrs[k] = v; },
+    append(...nodes: any[]) { this.children.push(...nodes); },
+    remove() { this.removed = true; },
+    addEventListener(type: string, fn: (event: any) => void) {
+      listeners.set(type, [...(listeners.get(type) ?? []), fn]);
+    },
+    fire(type: string, event: any = {}) {
+      for (const fn of listeners.get(type) ?? []) fn({ preventDefault() {}, ...event });
+    },
+  };
+  return el;
+}
+
+function harness({ autoSend = true } = {}) {
+  const input = {};
+  const voice = { on: true, listening: true, target: input as unknown, text: '', live: '', busy: false };
+  const watchers = new Set<(state: typeof voice) => void>();
+  const timers: Array<{ fn: () => void; ms: number; live: boolean }> = [];
+  const made: any[] = [];
+  const host = fakeElement();
+  const state = { fullscreen: false, autoSend, sent: [] as string[], pokes: 0, heights: [] as number[] };
+  const float = createVoiceFloat({
+    host,
+    input,
+    voiceIme: {
+      get state() { return { ...voice }; },
+      watch(fn: any) { watchers.add(fn); return () => watchers.delete(fn); },
+    },
+    isFullscreen: () => state.fullscreen,
+    autoSend: () => state.autoSend,
+    onPoke: () => { state.pokes++; state.fullscreen = false; },
+    onHeight: (height: number) => void state.heights.push(height),
+    send: () => {
+      // What the composer's submit does: take the draft, clear the box.
+      state.sent.push(voice.text);
+      say({ text: '' });
+    },
+    doc: { createElement: () => { const el = fakeElement(); made.push(el); return el; } } as any,
+    setTimer: (fn: () => void, ms: number) => timers.push({ fn, ms, live: true }),
+    clearTimer: (id: number) => { if (timers[id - 1]) timers[id - 1].live = false; },
+  });
+  function say(next: Partial<typeof voice>) {
+    Object.assign(voice, next);
+    for (const fn of watchers) fn({ ...voice });
+  }
+  const el = made[0];
+  return {
+    float, el, state, voice, say, timers,
+    text: () => `${made[2].textContent}${made[3].hidden ? '' : made[3].textContent}`,
+    enter() { state.fullscreen = true; float.update(); },
+    leave() { state.fullscreen = false; float.update(); },
+    /** Let the pause run out. */
+    elapse() {
+      const timer = timers.filter((t) => t.live).at(-1);
+      if (!timer) return false;
+      timer.live = false;
+      timer.fn();
+      return true;
+    },
+    pending: () => timers.filter((t) => t.live).length,
+  };
+}
+
+describe('the voice draft in full-screen reading', () => {
+  it('shows only in full screen, for the chat box voice is writing, when there is something to show', () => {
+    const input = {};
+    const voice = { on: true, target: input, text: '今天開會。', live: '', busy: false };
+    const base = { voice, input, spoken: true, autoSend: true };
+    expect(floatState({ ...base, fullscreen: false })).toEqual({ visible: false, counting: false });
+    expect(floatState({ ...base, fullscreen: true })).toEqual({ visible: true, counting: true });
+    expect(floatState({ ...base, fullscreen: true, voice: { ...voice, on: false } }).visible).toBe(false);
+    expect(floatState({ ...base, fullscreen: true, voice: { ...voice, target: {} } }).visible).toBe(false);
+    expect(floatState({ ...base, fullscreen: true, voice: { ...voice, text: '  ' } }).visible).toBe(false);
+    // A sentence being heard or cleaned up shows, and is waited for.
+    expect(floatState({ ...base, fullscreen: true, voice: { ...voice, live: '記得' } })).toEqual({ visible: true, counting: false });
+    expect(floatState({ ...base, fullscreen: true, voice: { ...voice, busy: true } })).toEqual({ visible: true, counting: false });
+    expect(floatState({ ...base, fullscreen: true, voice: { ...voice, text: '', live: '記得' } })).toEqual({ visible: true, counting: false });
+    expect(floatState({ ...base, fullscreen: true, spoken: false }).counting).toBe(false);
+    expect(floatState({ ...base, fullscreen: true, autoSend: false }).counting).toBe(false);
+  });
+
+  it('a draft that was in the box before full screen floats, and is not sent by itself', () => {
+    const h = harness();
+    h.say({ text: '先打好的草稿' });
+    expect(h.el.classList.contains('visible')).toBe(false);
+    h.enter();
+    expect(h.el.classList.contains('visible')).toBe(true);
+    expect(h.text()).toBe('先打好的草稿');
+    expect(h.el.attrs['aria-label']).toBe('語音草稿，點一下回到輸入框編輯');
+    expect(h.el.classList.contains('counting')).toBe(false);
+    expect(h.pending()).toBe(0);
+    expect(h.state.sent).toEqual([]);
+  });
+
+  it('what is said in full screen sends itself once it has been quiet for the pause, once', () => {
+    const h = harness();
+    h.enter();
+    expect(h.el.classList.contains('visible')).toBe(false);
+    // Being heard: shown, not counted.
+    h.say({ live: '今天下午', busy: true });
+    expect(h.el.classList.contains('visible')).toBe(true);
+    expect(h.text()).toBe('今天下午');
+    expect(h.pending()).toBe(0);
+    // Heard, waiting for the clean-up.
+    h.say({ live: '', text: '今天下午三點開會', busy: true });
+    expect(h.pending()).toBe(0);
+    // Cleaned up: the pause starts, the line fills.
+    h.say({ text: '今天下午三點開會。', busy: false });
+    expect(h.el.classList.contains('counting')).toBe(true);
+    expect(h.timers.at(-1)).toMatchObject({ ms: AUTO_SEND_MS, live: true });
+    expect(h.el.style.props['--voice-float-ms']).toBe(`${AUTO_SEND_MS}ms`);
+    expect(h.el.attrs['aria-label']).toContain('3 秒後自動送出');
+    expect(h.elapse()).toBe(true);
+    expect(h.state.sent).toEqual(['今天下午三點開會。']);
+    // Sent: the box is empty, the draft is gone, nothing else is waiting.
+    expect(h.el.classList.contains('visible')).toBe(false);
+    expect(h.el.classList.contains('counting')).toBe(false);
+    expect(h.pending()).toBe(0);
+    // The next thing said is its own send.
+    h.say({ text: '記得帶筆電。' });
+    expect(h.el.classList.contains('counting')).toBe(true);
+    h.elapse();
+    expect(h.state.sent).toEqual(['今天下午三點開會。', '記得帶筆電。']);
+  });
+
+  it('speaking again during the pause stops it; it starts over when that sentence has landed', () => {
+    const h = harness();
+    h.enter();
+    h.say({ text: '今天下午三點開會。' });
+    expect(h.pending()).toBe(1);
+    h.say({ live: '記得', busy: true });
+    expect(h.pending()).toBe(0);
+    expect(h.el.classList.contains('counting')).toBe(false);
+    expect(h.state.sent).toEqual([]);
+    h.say({ live: '', text: '今天下午三點開會。記得帶筆電。', busy: false });
+    expect(h.pending()).toBe(1);
+    expect(h.timers).toHaveLength(2);
+    h.elapse();
+    expect(h.state.sent).toEqual(['今天下午三點開會。記得帶筆電。']);
+  });
+
+  it('a finger on it (tap or flick) stops the pause and brings the composer back; the draft stays', () => {
+    const h = harness();
+    h.enter();
+    h.say({ text: '今天下午三點開會。' });
+    expect(h.pending()).toBe(1);
+    h.el.fire('pointerdown', { pointerType: 'touch' });
+    h.el.fire('pointerup', { pointerType: 'touch' });
+    h.el.fire('click'); // the click the browser adds after the touch
+    expect(h.state.pokes).toBe(1);
+    expect(h.pending()).toBe(0);
+    expect(h.el.classList.contains('visible')).toBe(false);
+    expect(h.voice.text).toBe('今天下午三點開會。');
+    expect(h.state.sent).toEqual([]);
+    // Edited, then read full screen again: still not sent until voice adds to it.
+    h.say({ text: '今天下午四點開會。' });
+    h.enter();
+    expect(h.el.classList.contains('visible')).toBe(true);
+    expect(h.pending()).toBe(0);
+    // A mouse click and Enter do the same.
+    h.el.fire('click');
+    expect(h.state.pokes).toBe(2);
+    h.enter();
+    h.el.fire('keydown', { key: 'Enter' });
+    expect(h.state.pokes).toBe(3);
+  });
+
+  it('leaving full screen stops the pause; with 全螢幕自動送出 off it only floats', () => {
+    const h = harness();
+    h.enter();
+    h.say({ text: '今天下午三點開會。' });
+    expect(h.pending()).toBe(1);
+    h.leave();
+    expect(h.pending()).toBe(0);
+    expect(h.el.classList.contains('visible')).toBe(false);
+    expect(h.state.sent).toEqual([]);
+
+    const off = harness({ autoSend: false });
+    off.enter();
+    off.say({ text: '今天下午三點開會。' });
+    expect(off.el.classList.contains('visible')).toBe(true);
+    expect(off.el.classList.contains('counting')).toBe(false);
+    expect(off.pending()).toBe(0);
+    // Turned on in Settings while it floats: the pause starts.
+    off.state.autoSend = true;
+    off.float.update();
+    expect(off.pending()).toBe(1);
+  });
+
+  it('says how much of the transcript\'s foot it covers, and when it no longer does', () => {
+    const h = harness();
+    h.el.offsetHeight = 44;
+    h.enter();
+    expect(h.state.heights).toEqual([]);
+    h.say({ text: '今天下午三點開會。' });
+    expect(h.state.heights).toEqual([44]);
+    h.el.offsetHeight = 64; // a second line
+    h.say({ text: '今天下午三點開會。記得帶筆電，還有上次說的那份報告。' });
+    expect(h.state.heights).toEqual([44, 64]);
+    h.elapse(); // sent
+    expect(h.state.heights).toEqual([44, 64, 0]);
+  });
+
+  it('a draft longer than three lines fades out at the top', () => {
+    const h = harness();
+    h.enter();
+    const body = h.el.children[0];
+    body.scrollHeight = 120;
+    body.clientHeight = 59;
+    h.say({ text: '很長的草稿'.repeat(30) });
+    expect(h.el.classList.contains('clipped')).toBe(true);
+    body.scrollHeight = 20;
+    body.clientHeight = 20;
+    h.say({ text: '短的' });
+    expect(h.el.classList.contains('clipped')).toBe(false);
+  });
+});

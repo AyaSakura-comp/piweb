@@ -15,7 +15,7 @@ const HIDE_EASING = 'ease-in';
 const SHOW_MS = 220;
 const SHOW_EASING = 'cubic-bezier(.2,.8,.2,1)';
 
-export function createSessionFullscreen({ app, scroller, followsTail = () => false }) {
+export function createSessionFullscreen({ app, scroller, followsTail = () => false, onChange = () => {} }) {
   let active = false;
   let motion = null;
   let leaving = 0;
@@ -64,6 +64,7 @@ export function createSessionFullscreen({ app, scroller, followsTail = () => fal
     // Start from where the content was and settle with the chrome.
     slide(-moved, 0, HIDE_MS, HIDE_EASING);
     movingUntil = performance.now() + HIDE_MS;
+    onChange(true);
   }
 
   function exit({ animate = true } = {}) {
@@ -73,6 +74,7 @@ export function createSessionFullscreen({ app, scroller, followsTail = () => fal
       return;
     }
     active = false;
+    onChange(false);
     const tail = followsTail();
     if (!animate || reducedMotion()) {
       finishExit(tail);
