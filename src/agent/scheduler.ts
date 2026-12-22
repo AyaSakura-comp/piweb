@@ -8,9 +8,26 @@ import {
 } from '../db.js';
 import { logger } from '../logger.js';
 
-const SCHEDULER_INTERVAL_MS = 30_000;
+const SCHEDULER_INTERVAL_MS = 15_000;
 
 let schedulerTimer: NodeJS.Timeout | undefined;
+
+const INTERVAL_RE = /^(?:every:)?(\d+)(m|h|d)$/i;
+const INTERVAL_UNIT_MS: Record<string, number> = {
+  m: 60_000,
+  h: 3_600_000,
+  d: 86_400_000,
+};
+
+export function parseLoopIntervalMs(spec: string): number | null {
+  const match = INTERVAL_RE.exec(spec.trim());
+  if (!match) return null;
+  const amount = Number(match[1]);
+  const unit = match[2].toLowerCase();
+  if (!Number.isSafeInteger(amount) || amount < 1) return null;
+  const ms = amount * INTERVAL_UNIT_MS[unit];
+  return Number.isSafeInteger(ms) ? ms : null;
+}
 
 export function computeNextRun(schedule: string, type: ScheduledTaskType): string | null {
   if (type === 'once') {
@@ -20,6 +37,12 @@ export function computeNextRun(schedule: string, type: ScheduledTaskType): strin
     }
 
     return schedule;
+  }
+
+  if (schedule.trim().toLowerCase().startsWith('every:')) {
+    const intervalMs = parseLoopIntervalMs(schedule);
+    if (intervalMs === null) return null;
+    return new Date(Date.now() + intervalMs).toISOString();
   }
 
   try {

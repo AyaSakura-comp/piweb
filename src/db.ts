@@ -1299,6 +1299,17 @@ export function updateTaskAfterRun(id: number, lastRunAt: string, nextRunAt: str
   ).run(normalizeTimestamp(lastRunAt), normalizeTimestamp(nextRunAt), nextRunAt, id);
 }
 
+export function hasActiveChannelMessages(channelJid: string): boolean {
+  const row = db
+    .prepare(
+      `select 1 as active from message_queue
+       where channel_jid = ? and status in ('pending', 'processing')
+       limit 1`,
+    )
+    .get(channelJid) as { active: number } | undefined;
+  return Boolean(row);
+}
+
 export function enqueueScheduledTask(
   taskId: number,
   msg: {
@@ -1318,18 +1329,30 @@ export function enqueueScheduledTask(
       // cannot inject the task into the brand-new web:life replacement.
       const task = db
         .prepare(
-          `select t.channel_jid
+          `select t.channel_jid, t.type
            from scheduled_tasks t
            join channels c on c.jid = t.channel_jid and c.deleted_at is null
           where t.id = ?`,
         )
-        .get(taskId) as { channel_jid: string } | undefined;
+        .get(taskId) as { channel_jid: string; type: ScheduledTaskType } | undefined;
       if (
         !task ||
         isChannelQuarantinedForLifeArchive(task.channel_jid) ||
         isChannelPurgePending(task.channel_jid)
       )
         return false;
+      // Non-overlapping guard: when the session is already running or has a
+      // queued/processing task, skip issuing a duplicate prompt. Recurring tasks
+      // advance next_run_at so the next interval re-checks cleanly.
+      if (isChannelBusy(task.channel_jid) || hasActiveChannelMessages(task.channel_jid)) {
+        if (task.type === 'recurring' && nextRunAt) {
+          db.prepare('update scheduled_tasks set next_run_at = ? where id = ?').run(
+            normalizeTimestamp(nextRunAt),
+            taskId,
+          );
+        }
+        return false;
+      }
       enqueueMessage({
         ...msg,
         channelJid: task.channel_jid,

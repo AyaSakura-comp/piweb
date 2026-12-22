@@ -132,4 +132,49 @@ describe('scheduled task web commands', () => {
       db.closeDb();
     }
   });
+
+  it('starts a /loop immediately when idle, skips immediate enqueue when busy, and supports /loop list, /loop stop, and /task delete', async () => {
+    process.env.DB_PATH = ':memory:';
+    vi.resetModules();
+    const db = await import('../src/db.js');
+    const { runCommand } = await import('../src/commands/index.js');
+    db.initDb();
+
+    try {
+      db.registerChannel({ ...channel(), kind: 'standard' });
+      const owner = db.getChannel('web:cron123')!;
+
+      const started = await runCommand(owner, 'loop', { text: '5m check Shizuoka updates' });
+      expect(started.ok).toBe(true);
+      expect(started.text).toContain('Started first run immediately');
+      expect(db.channelsWithPending()).toEqual(['web:cron123']);
+      expect(db.listScheduledTasks()[0]).toMatchObject({
+        type: 'recurring',
+        schedule: 'every:5m',
+        prompt: 'check Shizuoka updates',
+      });
+
+      // Second loop while the first run is still queued/busy must NOT enqueue a duplicate turn.
+      const second = await runCommand(owner, 'loop', { text: 'scout2 | 10m | second check' });
+      expect(second.ok).toBe(true);
+      expect(second.text).toContain('currently busy');
+
+      const listed = await runCommand(owner, 'loop list');
+      expect(listed.ok).toBe(true);
+      expect(listed.text).toContain('every:5m');
+      expect(listed.text).toContain('scout2');
+
+      const firstId = db.listScheduledTasks()[0].id;
+      const stoppedOne = await runCommand(owner, 'loop stop', { text: String(firstId) });
+      expect(stoppedOne.ok).toBe(true);
+      expect(db.listScheduledTasks()).toHaveLength(1);
+
+      const remainingId = db.listScheduledTasks()[0].id;
+      const deleted = await runCommand(owner, 'task delete', { text: String(remainingId) });
+      expect(deleted.ok).toBe(true);
+      expect(db.listScheduledTasks()).toHaveLength(0);
+    } finally {
+      db.closeDb();
+    }
+  });
 });

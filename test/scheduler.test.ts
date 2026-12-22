@@ -35,6 +35,118 @@ describe('computeNextRun', () => {
 
     expect(nextRun).toBe(futureIso);
   });
+
+  it('computes future dates for every:<N>(m|h|d) loop intervals', async () => {
+    vi.resetModules();
+    const { computeNextRun, parseLoopIntervalMs } = await import('../src/agent/scheduler.js');
+
+    expect(parseLoopIntervalMs('5m')).toBe(5 * 60_000);
+    expect(parseLoopIntervalMs('every:2h')).toBe(2 * 3_600_000);
+    expect(parseLoopIntervalMs('0m')).toBeNull();
+    expect(parseLoopIntervalMs('invalid')).toBeNull();
+
+    const before = Date.now();
+    const nextRun = computeNextRun('every:5m', 'recurring');
+    expect(nextRun).not.toBeNull();
+    const diff = new Date(nextRun ?? '').getTime() - before;
+    expect(diff).toBeGreaterThanOrEqual(5 * 60_000 - 500);
+    expect(diff).toBeLessThanOrEqual(5 * 60_000 + 5_000);
+  });
+});
+
+describe('non-overlapping scheduled task guard', () => {
+  it('skips issuing a duplicate recurring task when the channel is busy or already has queued work', async () => {
+    process.env.DB_PATH = ':memory:';
+    vi.resetModules();
+    const db = await import('../src/db.js');
+    db.initDb();
+
+    try {
+      db.registerChannel({
+        jid: 'web:busy-loop',
+        name: 'Busy loop',
+        folder: 'web_busy_loop',
+        requiresTrigger: false,
+        isMain: false,
+        modelOverride: '',
+        thinkingOverride: '',
+        cwdOverride: '',
+        kind: 'standard',
+      });
+      const due = new Date(Date.now() - 60_000).toISOString();
+      const next = new Date(Date.now() + 60_000).toISOString();
+      const taskId = db.addScheduledTask({
+        name: 'loop (1m)',
+        type: 'recurring',
+        schedule: 'every:1m',
+        channelJid: 'web:busy-loop',
+        prompt: 'check updates',
+        nextRunAt: due,
+      });
+
+      // 1) Channel is busy -> skip enqueue and advance next_run_at without setting last_run_at.
+      db.setChannelBusy('web:busy-loop', true);
+      expect(
+        db.enqueueScheduledTask(
+          taskId,
+          {
+            channelJid: 'web:busy-loop',
+            sender: 'scheduler',
+            senderName: 'Scheduler',
+            content: 'check updates',
+            timestamp: new Date().toISOString(),
+          },
+          new Date().toISOString(),
+          next,
+        ),
+      ).toBe(false);
+      expect(db.channelsWithPending()).toEqual([]);
+      expect(db.listScheduledTasks()[0]).toMatchObject({
+        last_run_at: null,
+        next_run_at: next.slice(0, 19).replace('T', ' '),
+      });
+
+      // 2) Channel becomes idle -> enqueues once, then while pending a second tick skips.
+      db.setChannelBusy('web:busy-loop', false);
+      const next2 = new Date(Date.now() + 120_000).toISOString();
+      expect(
+        db.enqueueScheduledTask(
+          taskId,
+          {
+            channelJid: 'web:busy-loop',
+            sender: 'scheduler',
+            senderName: 'Scheduler',
+            content: 'check updates',
+            timestamp: new Date().toISOString(),
+          },
+          new Date().toISOString(),
+          next2,
+        ),
+      ).toBe(true);
+      expect(db.channelsWithPending()).toEqual(['web:busy-loop']);
+
+      const next3 = new Date(Date.now() + 180_000).toISOString();
+      expect(
+        db.enqueueScheduledTask(
+          taskId,
+          {
+            channelJid: 'web:busy-loop',
+            sender: 'scheduler',
+            senderName: 'Scheduler',
+            content: 'check updates',
+            timestamp: new Date().toISOString(),
+          },
+          new Date().toISOString(),
+          next3,
+        ),
+      ).toBe(false);
+    } finally {
+      db.closeDb();
+      vi.resetModules();
+      if (originalDbPath === undefined) delete process.env.DB_PATH;
+      else process.env.DB_PATH = originalDbPath;
+    }
+  });
 });
 
 describe('scheduled task db helpers', () => {

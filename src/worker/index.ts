@@ -32,6 +32,7 @@ import { startScheduler } from '../agent/scheduler.js';
 import { startArchiveCleanup } from '../session/archive-cleanup.js';
 import { startClaudeTmuxReaper } from '../agent/claude-tmux-reaper.js';
 import { discoverPiExtensionCommands } from '../commands/extension-runner.js';
+import { COMMANDS } from '../commands/catalog.js';
 import { initSecretKey, sweepSecretFiles } from '../agent/secret-handoff.js';
 
 // Both of these return their own stop function rather than exporting one.
@@ -186,9 +187,19 @@ function publishBuiltinThinking(): void {
  */
 async function publishExtensionCommands(): Promise<void> {
   try {
-    const commands = await discoverPiExtensionCommands();
-    setMeta('extension_commands', JSON.stringify(commands));
-    logger.info({ count: commands.length }, 'Published extension commands');
+    const discovered = await discoverPiExtensionCommands();
+    const seen = new Set(discovered.map((c) => c.name));
+    const merged = [...discovered];
+    // Include built-in worker commands so an already-built web container picks up
+    // newly added host commands (e.g. /loop, /task delete) without an image rebuild.
+    for (const cmd of COMMANDS) {
+      if (!seen.has(cmd.name)) {
+        merged.push(cmd);
+        seen.add(cmd.name);
+      }
+    }
+    setMeta('extension_commands', JSON.stringify(merged));
+    logger.info({ count: merged.length }, 'Published extension commands');
   } catch (err: any) {
     logger.warn({ err: err.message }, 'Failed to publish extension commands');
   }

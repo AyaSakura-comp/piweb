@@ -61,6 +61,22 @@ export const COMMANDS: CommandSpec[] = [
     arg: { name: 'text', kind: 'text', required: true },
   },
   { name: 'task list', description: 'List scheduled prompts for this session' },
+  {
+    name: 'task delete',
+    description: 'Delete a scheduled prompt by id',
+    arg: { name: 'text', kind: 'text', required: true },
+  },
+  {
+    name: 'loop',
+    description: 'Run a prompt now and repeat on interval (skips while running): 5m <prompt>',
+    arg: { name: 'text', kind: 'text', required: true },
+  },
+  { name: 'loop list', description: 'List active loops for this session' },
+  {
+    name: 'loop stop',
+    description: 'Stop a loop by id, or all loops in this session',
+    arg: { name: 'text', kind: 'text', required: false },
+  },
   { name: 'kv status', description: 'Show KV cache status, active tokens, and snapshot table' },
   {
     name: 'kv save',

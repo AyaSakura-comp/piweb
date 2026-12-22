@@ -33,8 +33,11 @@ import {
   enqueueMessage,
   getChannel,
   getMeta,
+  hasActiveChannelMessages,
+  isChannelBusy,
   listScheduledTasks,
   noteHarnessSelection,
+  removeScheduledTask,
   resetHarnessContext,
   setChannelCwdOverride,
   setChannelModelOverride,
@@ -60,7 +63,7 @@ import { isChannelProcessing, stopChannelTask } from '../agent/queue.js';
 import { closeRpcSession, compactRpcSession, getRpcSessionStats } from '../agent/rpc-session.js';
 import { closeClaudeTmuxSession } from '../agent/claude-tmux.js';
 import { harnessForModel } from '../agent/harness-handoff.js';
-import { computeNextRun } from '../agent/scheduler.js';
+import { computeNextRun, parseLoopIntervalMs } from '../agent/scheduler.js';
 import { rotateChannelSessionDir } from '../session/path.js';
 import type { RegisteredChannel } from '../types.js';
 import { getGptUsageText } from '../gpt-usage.js';
@@ -152,6 +155,18 @@ export async function runCommand(
         break;
       case 'task list':
         result = cmdTaskList(channel);
+        break;
+      case 'task delete':
+        result = cmdTaskDelete(channel, args.text ?? '');
+        break;
+      case 'loop':
+        result = cmdLoopStart(channel, args.text ?? '');
+        break;
+      case 'loop list':
+        result = cmdLoopList(channel);
+        break;
+      case 'loop stop':
+        result = cmdLoopStop(channel, args.text ?? '');
         break;
       case 'kv status':
       case 'kv save':
@@ -383,6 +398,124 @@ function cmdTaskList(channel: RegisteredChannel): CommandResult {
       `${task.schedule} — next: ${task.next_run_at ?? 'none'}`,
   );
   return { ok: true, text: lines.join('\n') };
+}
+
+function cmdTaskDelete(channel: RegisteredChannel, raw: string): CommandResult {
+  const id = Number.parseInt(raw.trim().replace(/^#/, ''), 10);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return { ok: false, text: 'Usage: `/task delete <id>`' };
+  }
+  const owned = listScheduledTasks().find((t) => t.id === id && t.channel_jid === channel.jid);
+  if (!owned) {
+    return { ok: false, text: `Scheduled task #${id} was not found in this session.` };
+  }
+  mutateOwnedChannel(channel, () => removeScheduledTask(id));
+  return { ok: true, text: `🗑️ Deleted scheduled task #${id} (${owned.name}).` };
+}
+
+function cmdLoopStart(channel: RegisteredChannel, raw: string): CommandResult {
+  const trimmed = raw.trim();
+  let name = '';
+  let intervalSpec = '';
+  let prompt = '';
+  if (trimmed.includes('|')) {
+    const parts = trimmed.split('|').map((p) => p.trim());
+    if (parts.length >= 3 && parseLoopIntervalMs(parts[1]) !== null) {
+      name = parts[0];
+      intervalSpec = parts[1].toLowerCase().replace(/^every:/, '');
+      prompt = parts.slice(2).join(' | ').trim();
+    } else if (parts.length >= 2 && parseLoopIntervalMs(parts[0]) !== null) {
+      intervalSpec = parts[0].toLowerCase().replace(/^every:/, '');
+      prompt = parts.slice(1).join(' | ').trim();
+    }
+  } else {
+    const match = /^(\d+[mhd])\s+([\s\S]+)$/i.exec(trimmed);
+    if (match) {
+      intervalSpec = match[1].toLowerCase();
+      prompt = match[2].trim();
+    }
+  }
+  if (!intervalSpec || !prompt || parseLoopIntervalMs(intervalSpec) === null) {
+    return {
+      ok: false,
+      text: 'Usage: `/loop <interval> <prompt>` (e.g. `/loop 5m check status`) or `/loop name | 5m | prompt`. Supported units: m, h, d.',
+    };
+  }
+  const schedule = `every:${intervalSpec}`;
+  const nextRunAt = computeNextRun(schedule, 'recurring');
+  if (!nextRunAt) {
+    return { ok: false, text: `Invalid loop interval: ${intervalSpec}` };
+  }
+  const label = name || `loop (${intervalSpec})`;
+  const { id, startedNow } = mutateOwnedChannel(channel, () => {
+    const taskId = addScheduledTask({
+      name: label,
+      type: 'recurring',
+      schedule,
+      channelJid: channel.jid,
+      prompt,
+      createdBy: 'web',
+      nextRunAt,
+    });
+    const busy = isChannelBusy(channel.jid) || hasActiveChannelMessages(channel.jid);
+    if (!busy) {
+      enqueueMessage({
+        channelJid: channel.jid,
+        sender: 'scheduler',
+        senderName: 'Loop',
+        content: prompt,
+        timestamp: new Date().toISOString(),
+        expectedFolder: channel.folder,
+        expectedStorageToken: channel.storageToken,
+        expectedOwnershipEpoch: channel.ownershipEpoch,
+      });
+    }
+    return { id: taskId, startedNow: !busy };
+  });
+  return {
+    ok: true,
+    text:
+      `🔁 Loop #${id} (${label}, every ${intervalSpec}) enabled — skips ticks while a task is already running.\n` +
+      (startedNow
+        ? 'Started first run immediately.'
+        : 'Session is currently busy; will start when idle on the next tick.') +
+      ` Next check: ${nextRunAt}`,
+  };
+}
+
+function cmdLoopList(channel: RegisteredChannel): CommandResult {
+  const loops = listScheduledTasks().filter(
+    (task) => task.channel_jid === channel.jid && task.schedule.startsWith('every:'),
+  );
+  if (loops.length === 0) return { ok: true, text: 'No active loops for this session.' };
+  const lines = loops.map(
+    (task) =>
+      `#${task.id} ${task.enabled ? 'enabled' : 'disabled'} — ${task.name} — ` +
+      `${task.schedule} — next: ${task.next_run_at ?? 'none'}`,
+  );
+  return { ok: true, text: lines.join('\n') };
+}
+
+function cmdLoopStop(channel: RegisteredChannel, raw: string): CommandResult {
+  const trimmed = raw.trim().replace(/^#/, '');
+  const loops = listScheduledTasks().filter(
+    (task) => task.channel_jid === channel.jid && task.schedule.startsWith('every:'),
+  );
+  if (trimmed) {
+    const id = Number.parseInt(trimmed, 10);
+    if (!Number.isSafeInteger(id) || id < 1) {
+      return { ok: false, text: 'Usage: `/loop stop [id]`' };
+    }
+    const target = loops.find((t) => t.id === id);
+    if (!target) return { ok: false, text: `Loop #${id} was not found in this session.` };
+    mutateOwnedChannel(channel, () => removeScheduledTask(id));
+    return { ok: true, text: `⏹️ Stopped loop #${id} (${target.name}).` };
+  }
+  if (loops.length === 0) return { ok: true, text: 'No active loops to stop in this session.' };
+  mutateOwnedChannel(channel, () => {
+    for (const loop of loops) removeScheduledTask(loop.id);
+  });
+  return { ok: true, text: `⏹️ Stopped ${loops.length} loop(s) in this session.` };
 }
 
 // ── model / thinking / cwd ──
