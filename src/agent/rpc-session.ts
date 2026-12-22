@@ -33,7 +33,7 @@ import {
 } from '../db.js';
 import { logger } from '../logger.js';
 import { repairSessionForContinue, resolveChannelSessionDir } from '../session/path.js';
-import { formatStreamError, resolvePiSpawn } from './invoke.js';
+import { formatStreamError, resolvePiSpawn, type RpcImageAttachment } from './invoke.js';
 import { piDefaultModelRef } from './pi-default-model.js';
 import { piReplyFormatSpawn } from './reply-format.js';
 import { piSecretSpawn } from './secret-handoff.js';
@@ -971,6 +971,7 @@ class RpcSession {
     message: string,
     onEvent?: (event: any) => void | Promise<void>,
     delivered: Promise<void> = Promise.resolve(),
+    images?: RpcImageAttachment[],
   ): Promise<AgentResult> {
     // The queue owns final file/text delivery AND typing cleanup after Pi settles.
     // Autonomous events may arrive immediately, but cannot reuse its live buffer
@@ -1001,7 +1002,11 @@ class RpcSession {
         () => {
           if (this.pending !== turn) return;
           turn.proc = this.proc;
-          this.send({ type: 'prompt', message });
+          this.send({
+            type: 'prompt',
+            message,
+            ...(images && images.length > 0 ? { images } : {}),
+          });
         },
         (error) => {
           if (this.pending === turn) this.pending = undefined;
@@ -1071,9 +1076,13 @@ class RpcSession {
   }
 
   /** Inject a message into the running turn (redirect the agent in-flight). */
-  steer(message: string): boolean {
+  steer(message: string, images?: RpcImageAttachment[]): boolean {
     if (!this.isAlive || !this.pending) return false;
-    this.send({ type: 'steer', message });
+    this.send({
+      type: 'steer',
+      message,
+      ...(images && images.length > 0 ? { images } : {}),
+    });
     return true;
   }
 

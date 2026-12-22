@@ -30,7 +30,12 @@ import {
   isChannelGenerationCurrent,
   touchChannelOperation,
 } from '../db.js';
-import { invokeAgent, UNTIL_DONE_MARKER } from './invoke.js';
+import {
+  invokeAgent,
+  preparePiAttachmentsForRpc,
+  UNTIL_DONE_MARKER,
+  type RpcImageAttachment,
+} from './invoke.js';
 import { invokeAgy, isAgyModelRef } from './agy.js';
 import { invokeClaudeTmux, isClaudeTmuxModelRef } from './claude-tmux.js';
 import { STOP_REQUESTED } from './claude-commands.js';
@@ -616,10 +621,11 @@ async function processMessage(
       await streamEvent(secretHandoff.scrubs ? redactDeep(event, secretHandoff.redact) : event);
     };
 
-    // Persistent RPC session path (steer-able). Falls back to the one-shot
-    // print path for attachments and the until-done loop, which the RPC prompt
-    // path doesn't carry. The session stays warm for in-flight steering.
-    const useRpc = config.rpcSteer && !attachments && content.indexOf(UNTIL_DONE_MARKER) === -1;
+    // Persistent RPC session path (steer-able). Carries both plain text and
+    // attachments (inline images + local file references) over Pi's native RPC
+    // prompt command, keeping warm sessions and live subagents intact. Only
+    // the until-done loop still uses the one-shot `--until-done` CLI path.
+    const useRpc = config.rpcSteer && content.indexOf(UNTIL_DONE_MARKER) === -1;
 
     // agy models are not pi models: the whole turn is delegated to the
     // Antigravity CLI, which owns its own tools and conversation store. It has
@@ -695,6 +701,20 @@ async function processMessage(
         onEvent,
       });
     } else if (useRpc) {
+      let rpcPrompt = prompt;
+      let rpcImages: RpcImageAttachment[] | undefined;
+      if (attachments) {
+        const prepared = await preparePiAttachmentsForRpc(channel.folder, prompt, attachments, {
+          signal,
+        });
+        if (!renewWorkerLease(true) || signal.aborted) {
+          markMessageFailed(rowid);
+          logger.info({ jid, rowid }, 'Message abandoned: shutdown interrupted attachment prep');
+          return;
+        }
+        rpcPrompt = prepared.promptText;
+        rpcImages = prepared.images.length > 0 ? prepared.images : undefined;
+      }
       try {
         result = await (
           await prepareRpcSession(channel.folder, {
@@ -705,7 +725,7 @@ async function processMessage(
             thinking: effective.hasManagedThinking ? effective.effectiveThinking : undefined,
             cwd: effective.effectiveCwd,
           })
-        ).prompt(prompt, onEvent, delivered);
+        ).prompt(rpcPrompt, onEvent, delivered, rpcImages);
       } finally {
         // Life folders are archive generations. An idle RPC holding its
         // durable lease would make New Life appear busy after a completed

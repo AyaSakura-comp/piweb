@@ -1,6 +1,8 @@
-import { execSync, spawn } from 'node:child_process';
+import { execFile, execSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { dirname, resolve as pathResolve } from 'node:path';
+import { promisify } from 'node:util';
 import { type AttachmentMeta } from '../discord/attachments.js';
 import { config } from '../config.js';
 import { piDefaultModelRef } from './pi-default-model.js';
@@ -67,6 +69,297 @@ function localFileReference(filePath: string): string {
     'The file is stored at this exact local path. Use the read tool when it supports the format, ' +
     'or an appropriate local command-line tool when it does not.'
   );
+}
+
+export interface RpcImageAttachment {
+  type: 'image';
+  mimeType: string;
+  data: string;
+}
+
+const execFileAsync = promisify(execFile);
+const MAX_RPC_IMAGE_DIM = 2000;
+const MAX_RPC_IMAGE_BYTES = 4_500_000;
+
+function detectImageMime(bytes: Buffer, filePath: string): string | null {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  )
+    return 'image/png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
+    return 'image/jpeg';
+  if (bytes.length >= 6) {
+    const hdr = bytes.subarray(0, 6).toString('ascii');
+    if (hdr === 'GIF87a' || hdr === 'GIF89a') return 'image/gif';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    bytes.subarray(8, 12).toString('ascii') === 'WEBP'
+  )
+    return 'image/webp';
+  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) return 'image/bmp';
+  switch (fileExtension(filePath)) {
+    case 'png':
+      return 'image/png';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'gif':
+      return 'image/gif';
+    case 'webp':
+      return 'image/webp';
+    case 'bmp':
+      return 'image/bmp';
+    default:
+      return null;
+  }
+}
+
+function probeImageDimensions(
+  bytes: Buffer,
+  mimeType: string,
+): { width: number; height: number } | null {
+  if (mimeType === 'image/png' && bytes.length >= 24) {
+    return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+  }
+  if (mimeType === 'image/gif' && bytes.length >= 10) {
+    return { width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) };
+  }
+  if (mimeType === 'image/jpeg' && bytes.length >= 4) {
+    let i = 2;
+    while (i + 3 < bytes.length) {
+      if (bytes[i] !== 0xff) break;
+      while (i < bytes.length && bytes[i] === 0xff) i += 1;
+      if (i >= bytes.length) break;
+      const marker = bytes[i++];
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker >= 0xd0 && marker <= 0xd8) continue;
+      if (i + 1 >= bytes.length) break;
+      const segLen = bytes.readUInt16BE(i);
+      if (segLen < 2 || i + segLen > bytes.length) break;
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && segLen >= 7) {
+        return {
+          height: bytes.readUInt16BE(i + 3),
+          width: bytes.readUInt16BE(i + 5),
+        };
+      }
+      i += segLen;
+    }
+  }
+  return null;
+}
+
+async function encodeRpcImage(
+  filePath: string,
+  signal?: AbortSignal,
+): Promise<{ attachment: RpcImageAttachment; hints: string[] } | null> {
+  const fileStats = await stat(filePath);
+  if (fileStats.size === 0) return null;
+
+  let bytes: Buffer = await readFile(filePath);
+  let mimeType = detectImageMime(bytes, filePath);
+  if (!mimeType) return null;
+
+  const originalDims = probeImageDimensions(bytes, mimeType);
+  const hints: string[] = [];
+  const needsConvert = mimeType === 'image/bmp';
+  const needsResize =
+    bytes.length > MAX_RPC_IMAGE_BYTES ||
+    (originalDims !== null &&
+      (originalDims.width > MAX_RPC_IMAGE_DIM || originalDims.height > MAX_RPC_IMAGE_DIM));
+
+  if (needsConvert || needsResize) {
+    const outFormat = mimeType === 'image/png' || needsConvert ? 'png' : 'jpeg';
+    const buildArgs = (dim: number, format: 'png' | 'jpeg', quality?: number) => [
+      `${filePath}[0]`,
+      '-auto-orient',
+      '-resize',
+      `${dim}x${dim}>`,
+      ...(quality ? ['-quality', String(quality)] : []),
+      `${format}:-`,
+    ];
+
+    try {
+      const targetFmt: 'png' | 'jpeg' = outFormat;
+      let converted = (
+        await execFileAsync(
+          'magick',
+          buildArgs(MAX_RPC_IMAGE_DIM, targetFmt, targetFmt === 'jpeg' ? 85 : undefined),
+          { encoding: 'buffer', maxBuffer: 32 * 1024 * 1024, signal },
+        )
+      ).stdout as unknown as Buffer;
+      let nextMime = targetFmt === 'png' ? 'image/png' : 'image/jpeg';
+
+      if (converted.length > MAX_RPC_IMAGE_BYTES) {
+        converted = (
+          await execFileAsync('magick', buildArgs(MAX_RPC_IMAGE_DIM, 'jpeg', 80), {
+            encoding: 'buffer',
+            maxBuffer: 32 * 1024 * 1024,
+            signal,
+          })
+        ).stdout as unknown as Buffer;
+        nextMime = 'image/jpeg';
+      }
+      if (converted.length > MAX_RPC_IMAGE_BYTES) {
+        converted = (
+          await execFileAsync('magick', buildArgs(1568, 'jpeg', 72), {
+            encoding: 'buffer',
+            maxBuffer: 32 * 1024 * 1024,
+            signal,
+          })
+        ).stdout as unknown as Buffer;
+        nextMime = 'image/jpeg';
+      }
+
+      if (needsConvert) hints.push(`[Image converted from ${mimeType} to ${nextMime}.]`);
+      const newDims = probeImageDimensions(converted, nextMime);
+      if (
+        originalDims &&
+        newDims &&
+        (newDims.width !== originalDims.width || newDims.height !== originalDims.height)
+      ) {
+        const scale = (originalDims.width / newDims.width).toFixed(2);
+        hints.push(
+          `[Image: original ${originalDims.width}x${originalDims.height}, displayed at ${newDims.width}x${newDims.height}. Multiply coordinates by ${scale} to map to original image.]`,
+        );
+      }
+      bytes = converted;
+      mimeType = nextMime;
+    } catch (err: any) {
+      if (needsConvert) {
+        logger.warn({ filePath, err: err?.message }, 'Failed to convert BMP image for RPC');
+        return null;
+      }
+      logger.warn(
+        { filePath, err: err?.message },
+        'Image resize failed for RPC; falling back to original bytes',
+      );
+    }
+  }
+
+  return {
+    attachment: {
+      type: 'image',
+      mimeType,
+      data: bytes.toString('base64'),
+    },
+    hints,
+  };
+}
+
+async function preparePiAttachments(
+  channelFolder: string,
+  userText: string,
+  attachmentsJson: string,
+  opts?: { signal?: AbortSignal },
+): Promise<{ promptText: string; inlineImagePaths: string[] }> {
+  let promptText = userText;
+  const inlineImagePaths: string[] = [];
+
+  try {
+    const metas: AttachmentMeta[] = JSON.parse(attachmentsJson);
+    const messageId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const downloaded = await downloadAttachments(metas, channelFolder, messageId, opts?.signal);
+    let transcriptions: Awaited<ReturnType<typeof transcribeVoiceFiles>> = [];
+
+    // Piweb uploads follow the path-only contract for every non-image file;
+    // keep automatic voice transcription only for Discord-delivered audio.
+    if (config.voiceAsrEnabled && !channelFolder.startsWith('web_') && downloaded.length > 0) {
+      try {
+        transcriptions = await transcribeVoiceFiles(downloaded, {
+          endpoint: config.voiceAsrUrl,
+          timeoutMs: config.voiceAsrTimeoutMs,
+          retries: config.voiceAsrRetries,
+          retryDelayMs: config.voiceAsrRetryDelayMs,
+          signal: opts?.signal,
+        });
+        promptText = appendVoiceTranscriptions(promptText, transcriptions);
+        if (transcriptions.length > 0) {
+          logger.info(
+            { channelFolder, count: transcriptions.length },
+            'Transcribed Discord voice attachments with Breeze ASR',
+          );
+        }
+      } catch (err: any) {
+        logger.warn({ channelFolder, err: err.message }, 'Voice ASR transcription failed');
+      }
+    }
+
+    const transcribedAudioPaths = new Set(transcriptions.map((item) => item.filePath));
+    let referencedCount = 0;
+    for (const file of downloaded) {
+      if (transcribedAudioPaths.has(file.filePath)) continue;
+      if (canPiInlineImage(file.filePath)) {
+        inlineImagePaths.push(file.filePath);
+      } else {
+        promptText += `\n${localFileReference(file.filePath)}`;
+        referencedCount += 1;
+      }
+    }
+    if (inlineImagePaths.length > 0 || referencedCount > 0) {
+      logger.info(
+        { channelFolder, inlinedCount: inlineImagePaths.length, referencedCount },
+        'Attached files for pi',
+      );
+    }
+  } catch (err: any) {
+    logger.warn({ err: err.message }, 'Failed to process attachments');
+  }
+
+  return { promptText, inlineImagePaths };
+}
+
+/**
+ * Prepare attachments for a persistent Pi RPC session: inline supported images
+ * as RPC `ImageContent` (matching `pi -p @file` `<file name="...">` references)
+ * and pass non-image uploads by local path without restarting the RPC process.
+ */
+export async function preparePiAttachmentsForRpc(
+  channelFolder: string,
+  userText: string,
+  attachmentsJson: string,
+  opts?: { signal?: AbortSignal },
+): Promise<{ promptText: string; images: RpcImageAttachment[] }> {
+  const { promptText: basePrompt, inlineImagePaths } = await preparePiAttachments(
+    channelFolder,
+    userText,
+    attachmentsJson,
+    opts,
+  );
+  let filePrefix = '';
+  let promptText = basePrompt;
+  const images: RpcImageAttachment[] = [];
+
+  for (const filePath of inlineImagePaths) {
+    try {
+      const encoded = await encodeRpcImage(filePath, opts?.signal);
+      if (!encoded) {
+        promptText += `\n${localFileReference(filePath)}`;
+        continue;
+      }
+      images.push(encoded.attachment);
+      filePrefix +=
+        encoded.hints.length > 0
+          ? `<file name="${filePath}">${encoded.hints.join('\n')}</file>\n`
+          : `<file name="${filePath}"></file>\n`;
+    } catch (err: any) {
+      if (opts?.signal?.aborted) throw err;
+      logger.warn({ filePath, err: err?.message }, 'Failed to inline image for RPC; referencing path');
+      promptText += `\n${localFileReference(filePath)}`;
+    }
+  }
+
+  return { promptText: filePrefix + promptText, images };
 }
 
 /**
@@ -195,53 +488,12 @@ export async function invokeAgent(
   // Discord voice messages are also transcribed locally with Breeze ASR and
   // injected as text so pi can respond naturally without needing to decode audio.
   if (opts?.attachments) {
-    try {
-      const metas: AttachmentMeta[] = JSON.parse(opts.attachments);
-      const messageId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-      const downloaded = await downloadAttachments(metas, channelFolder, messageId, opts.signal);
-      let transcriptions: Awaited<ReturnType<typeof transcribeVoiceFiles>> = [];
-
-      // Piweb uploads follow the path-only contract for every non-image file;
-      // keep automatic voice transcription only for Discord-delivered audio.
-      if (config.voiceAsrEnabled && !channelFolder.startsWith('web_') && downloaded.length > 0) {
-        try {
-          transcriptions = await transcribeVoiceFiles(downloaded, {
-            endpoint: config.voiceAsrUrl,
-            timeoutMs: config.voiceAsrTimeoutMs,
-            retries: config.voiceAsrRetries,
-            retryDelayMs: config.voiceAsrRetryDelayMs,
-            signal: opts.signal,
-          });
-          promptText = appendVoiceTranscriptions(promptText, transcriptions);
-          if (transcriptions.length > 0) {
-            logger.info(
-              { channelFolder, count: transcriptions.length },
-              'Transcribed Discord voice attachments with Breeze ASR',
-            );
-          }
-        } catch (err: any) {
-          logger.warn({ channelFolder, err: err.message }, 'Voice ASR transcription failed');
-        }
-      }
-
-      const transcribedAudioPaths = new Set(transcriptions.map((item) => item.filePath));
-      let inlinedCount = 0;
-      let referencedCount = 0;
-      for (const file of downloaded) {
-        if (transcribedAudioPaths.has(file.filePath)) continue;
-        if (canPiInlineImage(file.filePath)) {
-          args.push(`@${file.filePath}`);
-          inlinedCount += 1;
-        } else {
-          promptText += `\n${localFileReference(file.filePath)}`;
-          referencedCount += 1;
-        }
-      }
-      if (inlinedCount > 0 || referencedCount > 0) {
-        logger.info({ channelFolder, inlinedCount, referencedCount }, 'Attached files for pi');
-      }
-    } catch (err: any) {
-      logger.warn({ err: err.message }, 'Failed to process attachments');
+    const prepared = await preparePiAttachments(channelFolder, promptText, opts.attachments, {
+      signal: opts.signal,
+    });
+    promptText = prepared.promptText;
+    for (const filePath of prepared.inlineImagePaths) {
+      args.push(`@${filePath}`);
     }
   }
 
