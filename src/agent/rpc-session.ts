@@ -93,6 +93,7 @@ class RpcSession {
   private startBarrier?: Promise<void>;
   private closed = false;
   private subagentsLive = false;
+  private asyncBashLive = false;
   private compacting = false;
   private retireRequested = false;
   /**
@@ -135,7 +136,7 @@ class RpcSession {
   }
 
   get hasLiveSubagents(): boolean {
-    return this.subagentsLive;
+    return this.subagentsLive || this.asyncBashLive;
   }
 
   get isClosed(): boolean {
@@ -187,7 +188,7 @@ class RpcSession {
       !this.opts.channelJid ||
       this.isStreaming ||
       this.compacting ||
-      this.subagentsLive ||
+      this.hasLiveSubagents ||
       this.pendingRequests.size > 0 ||
       this.btwRequests.size > 0 ||
       this.pendingConfirm
@@ -442,6 +443,7 @@ class RpcSession {
       this.stdoutBuf = '';
       this.streaming = false;
       this.subagentsLive = false;
+      this.asyncBashLive = false;
       proc.stdout!.on('data', (d: Buffer) => this.onData(d));
       proc.stderr!.on('data', (d: Buffer) =>
         logger.debug({ folder: this.folder, stderr: d.toString().slice(0, 200) }, 'rpc stderr'),
@@ -540,7 +542,31 @@ class RpcSession {
         // Revisit retirement when that last owner disappears, even if no new
         // agent_settled event follows the widget clear.
         if (
-          !this.subagentsLive &&
+          !this.hasLiveSubagents &&
+          !this.compacting &&
+          this.opts.channelJid &&
+          getChannel(this.opts.channelJid)?.kind === 'life'
+        ) this.armIdleTimer();
+      }
+      if (event.method === 'setWidget' && event.widgetKey === 'async-bash') {
+        const line = event.widgetLines?.find(
+          (value: unknown) =>
+            typeof value === 'string' && value.startsWith('PI_ASYNC_BASH_JSON:'),
+        );
+        if (!line && event.widgetLines === undefined && !this.compacting) {
+          this.asyncBashLive = false;
+        } else if (line) {
+          try {
+            const snapshot = JSON.parse(line.slice('PI_ASYNC_BASH_JSON:'.length));
+            if (snapshot.kind === 'pi-async-bash.status' && snapshot.version === 1) {
+              this.asyncBashLive = typeof snapshot.running === 'number' && snapshot.running > 0;
+            }
+          } catch {
+            /* Malformed/unsupported hints never clear known live work. */
+          }
+        }
+        if (
+          !this.hasLiveSubagents &&
           !this.compacting &&
           this.opts.channelJid &&
           getChannel(this.opts.channelJid)?.kind === 'life'
@@ -746,6 +772,8 @@ class RpcSession {
     this.publication = undefined;
     this.proc = undefined;
     this.streaming = false;
+    this.subagentsLive = false;
+    this.asyncBashLive = false;
     this.parked = false;
     this.clearParkWatch();
     this.resolveReady?.();
@@ -935,9 +963,9 @@ class RpcSession {
       // re-arm leaves its own queueDelivery continuation behind.
       if (this.parked || this.closed) return;
       if (this.isAlive && !this.isStreaming && !this.compacting) {
-        if (this.subagentsLive) {
-          // Life will re-arm when its child widget becomes terminal. Standard
-          // sessions retain their existing warm-process timeout policy.
+        if (this.hasLiveSubagents) {
+          // Life will re-arm when its child/async-bash widget becomes terminal.
+          // Standard sessions retain their existing warm-process timeout policy.
           if (!life) this.armIdleTimer();
           return;
         }
