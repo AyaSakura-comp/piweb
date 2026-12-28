@@ -4817,6 +4817,115 @@ html.keyboard-shell .life-edge-hint {
   z-index: 5;
 }
 
+/* 2D teardrop pin standing on a tapped nearby POI: matches reply pins with
+   category tint and an icon in its head, above dimmed reply pins. */
+.place-map-viewer-poi-pin {
+  z-index: 3;
+}
+
+.place-map-poi-pin .place-map-marker-shape {
+  fill: var(--poi-pin-color, var(--accent));
+}
+
+.place-map-poi-pin-icon {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 26px;
+}
+
+.place-map-poi-pin-icon svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Bottom frosted card bar for a tapped nearby POI: mirrors .place-map-cards. */
+.place-map-poi-bar {
+  position: absolute;
+  bottom: calc(env(safe-area-inset-bottom) + 14px);
+  left: 50%;
+  z-index: 3;
+  width: min(100%, 600px);
+  padding: 0 10px;
+  transform: translateX(-50%);
+}
+
+.place-map-poi-card {
+  width: 100%;
+  flex-basis: 100% !important;
+}
+
+.place-map-poi-card .place-map-card-main {
+  padding-left: 4px;
+  border-radius: 0;
+}
+
+.place-map-poi-back {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.place-map-poi-back svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.place-map-poi-back:active {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--text-bright);
+}
+
+@media (hover: hover) {
+  .place-map-poi-back:hover {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+    color: var(--text-bright);
+  }
+}
+
+.place-map-poi-back:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.place-map-poi-num {
+  display: grid;
+  place-items: center;
+}
+
+.place-map-poi-num svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .place-map-info-poi {
   width: min(260px, calc(100vw - 32px));
 }

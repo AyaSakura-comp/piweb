@@ -451,44 +451,75 @@ test('tapping a nearby POI shows instant loading card, upgrades to Google card, 
     y: pinTip.y + (mercY(lat) - mercY(35.4518)) * worldPx,
   });
 
-  // Tap museum POI -> instant loading card -> upgrades to full Google card!
+  // Tap museum POI -> displays just like a map pin: 2D teardrop pin (dimming reply pin),
+  // centred Google card right over the pin head, and matching bottom frosted card bar!
   const museumPt = projectDelta(35.4508, 139.3878);
   await page.mouse.click(museumPt.x, museumPt.y);
   const infoCard = viewer.locator('.place-map-info');
+  const poiPin = viewer.locator('.place-map-poi-pin');
+  const poiBar = viewer.locator('.place-map-poi-bar');
   await expect(infoCard).toHaveCount(1);
+  await expect(poiPin).toHaveCount(1);
+  await expect(poiPin).toHaveAttribute('aria-pressed', 'true');
+  // Reply pin steps back while the tapped nearby POI pin stands in front.
+  await expect(viewer.locator('.place-map-marker[data-index="0"]')).toHaveAttribute('aria-pressed', 'false');
+  // Bottom card bar switches to the tapped POI (reply cards hidden cleanly).
+  await expect(poiBar).toBeVisible();
+  await expect(viewer.locator('.place-map-cards')).toBeHidden();
   // Upgrades to full Google card with rating & category!
   await expect(infoCard.locator('.place-map-info-name')).toHaveText('浪漫特快博物館', { timeout: 5_000 });
   await expect(infoCard.locator('.place-map-info-meta')).toContainText('4.3');
   await expect(infoCard.locator('.place-map-info-meta')).toContainText('鐵道博物館');
+  await expect(poiBar.locator('.place-map-name')).toHaveText('浪漫特快博物館');
+  await expect(poiBar.locator('.place-map-address')).toContainText('Kanagawa, Ebina');
+  // Back & Directions targets are 44×44 touch targets.
+  expect(await poiBar.locator('.place-map-poi-back').boundingBox()).toMatchObject({ width: 44, height: 44 });
+  expect(await poiBar.locator('.place-map-go').boundingBox()).toMatchObject({ width: 44, height: 44 });
   // Asked with nearest city from OpenFreeMap `place` layer!
   expect(infoAsked.some((q) => q.name === 'ロマンスカーミュージアム' && q.address === '海老名市')).toBe(true);
-  // Wait for keepInSight pan to settle and verify the whole card sits cleanly inside the 390px screen.
-  await page.waitForTimeout(450);
+  // Wait for bringInSight ease to settle: card is centred over the pressed teardrop pin head inside the 390px screen!
+  await page.waitForTimeout(550);
   const gBox = (await infoCard.boundingBox())!;
+  const poiPinBox = (await poiPin.locator('.place-map-marker-shape').boundingBox())!;
   expect(gBox.x).toBeGreaterThanOrEqual(7);
   expect(gBox.x + gBox.width).toBeLessThanOrEqual(383);
+  expect(Math.abs(gBox.x + gBox.width / 2 - (poiPinBox.x + poiPinBox.width / 2))).toBeLessThan(2);
+  expect(poiPinBox.y - (gBox.y + gBox.height)).toBeGreaterThan(2);
+  expect(poiPinBox.y - (gBox.y + gBox.height)).toBeLessThan(12);
   await page.screenshot({ path: info.outputPath('poi-tap-google-card.png') });
 
-  // Tap hotel POI (no Google record in mock) -> compact fallback card with category & Google/Directions links!
-  await page.waitForTimeout(500);
-  const pinBox2 = (await viewer.locator('.place-map-marker .place-map-marker-shape').boundingBox())!;
+  // Tap back button ‹ on the bottom POI bar -> dismisses POI pin & restores reply pin + cards!
+  await poiBar.locator('.place-map-poi-back').click();
+  await expect(poiPin).toHaveCount(0);
+  await expect(poiBar).toHaveCount(0);
+  await expect(viewer.locator('.place-map-cards')).toBeVisible();
+  await expect(viewer.locator('.place-map-marker[data-index="0"]')).toHaveAttribute('aria-pressed', 'true');
+
+  // Tap ramen restaurant POI (no Google record in mock) -> teardrop pin + bottom POI bar + compact fallback card!
+  await page.waitForTimeout(450);
+  const pinBox2 = (await viewer.locator('.place-map-marker[data-index="0"] .place-map-marker-shape').boundingBox())!;
   const pinTip2 = { x: pinBox2.x + pinBox2.width / 2, y: pinBox2.y + pinBox2.height };
-  const hotelX = pinTip2.x + ((139.3916 - 139.3895) / 360) * worldPx;
-  const hotelY = pinTip2.y + (mercY(35.4502) - mercY(35.4518)) * worldPx;
-  await page.mouse.click(hotelX, hotelY);
-  await expect(infoCard.locator('.place-map-info-poi-badge')).toHaveText('飯店住宿');
-  await expect(infoCard.locator('.place-map-info-name')).toHaveText('レンブラントホテル海老名');
+  const ramenX = pinTip2.x + ((139.3885 - 139.3895) / 360) * worldPx;
+  const ramenY = pinTip2.y + (mercY(35.4540) - mercY(35.4518)) * worldPx;
+  await page.mouse.click(ramenX, ramenY);
+  await expect(poiPin).toHaveCount(1);
+  await expect(poiBar.locator('.place-map-name')).toHaveText('麺や食堂');
+  await expect(infoCard.locator('.place-map-info-poi-badge')).toHaveText('餐廳');
+  await expect(infoCard.locator('.place-map-info-name')).toHaveText('麺や食堂');
   await expect(infoCard.locator('.place-map-info-poi-loading')).toHaveCount(0, { timeout: 3_000 });
   await expect(infoCard.locator('.place-map-info-action')).toHaveText(['Google 地圖', '導航']);
-  await page.waitForTimeout(350);
+  await page.waitForTimeout(550);
   const fBox = (await infoCard.boundingBox())!;
   expect(fBox.x).toBeGreaterThanOrEqual(7);
   expect(fBox.x + fBox.width).toBeLessThanOrEqual(383);
   await page.screenshot({ path: info.outputPath('poi-tap-fallback-card.png') });
 
-  // Tap empty map dismisses card.
+  // Tap empty map dismisses card, teardrop pin, and bottom POI bar cleanly.
   await page.mouse.click(40, 120);
   await expect(infoCard).toHaveCount(0);
+  await expect(poiPin).toHaveCount(0);
+  await expect(poiBar).toHaveCount(0);
+  await expect(viewer.locator('.place-map-cards')).toBeVisible();
   expect(errors).toEqual([]);
 });
 

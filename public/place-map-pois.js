@@ -1016,36 +1016,80 @@ export function poiLookupQuery(poi, areaName = '') {
   };
 }
 
+/** Clean minimalist SVG icon paths (24×24 viewBox) for POI teardrop pins and bottom cards. */
+export const POI_GLYPH_PATHS = {
+  rail: 'M8 3.1V7a4 4 0 0 0 8 0V3.1M9 15l-1-1M15 15l1-1M9 19c-2.8 0-5-2.2-5-5v-4a8 8 0 0 1 16 0v4c0 2.8-2.2 5-5 5zM8 19l-2 3M16 19l2 3',
+  airport: 'M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z',
+  ferry: 'M2 21c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1 .6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1M19.38 20A11.6 11.6 0 0 0 21 14l-9-4-9 4c0 2.9.94 5.34 2.81 7.76M19 13V7a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v6M12 10v4M12 2v3',
+  bus: 'M8 6v6M15 6v6M2 12h19.6M18 18h3s.5-1.7.8-2.8c.1-.4.2-.8.2-1.2 0-.4-.1-.8-.2-1.2l-1.4-5C20.1 6.8 19.1 6 18 6H4a2 2 0 0 0-2 2v10h3M7 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0M15 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+  hotel: 'M2 4v16M2 8h18a2 2 0 0 1 2 2v10M2 17h20M6 8v9',
+  museum: 'M3 22h18M6 18v-7M10 18v-7M14 18v-7M18 18v-7M12 2 2 7h20z',
+  attraction: 'M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z',
+  worship: 'M4 5c4 1.5 12 1.5 16 0M5 9h14M8 5v15M16 5v15',
+  restaurant: 'M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2M7 2v20M21 15V2v0a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3zm0 0v7',
+  cafe: 'M17 8h1a4 4 0 1 1 0 8h-1M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4ZM6 2v2M10 2v2M14 2v2',
+  fast_food: 'M4 11h16M4 15h16M6 11a6 6 0 0 1 12 0M5 15v2a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-2',
+  bar: 'M8 22h8M12 11v11M19 3l-7 8-7-8z',
+  mall: 'M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4zM3 6h18M16 10a4 4 0 0 1-8 0',
+  market: 'M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4zM3 6h18M16 10a4 4 0 0 1-8 0',
+  park: 'M12 22v-7M17 15H7l5-11zM19 19H5l3-6',
+  medical: 'M12 5v14M5 12h14',
+  civic: 'M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20',
+};
+
+/** Create an inline SVG glyph for a POI category icon (used in teardrop pins and cards). */
+export function poiGlyphSvg(doc, iconKey, className = '') {
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  if (className) svg.classList.add(className);
+  const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', POI_GLYPH_PATHS[iconKey] ?? POI_GLYPH_PATHS.attraction);
+  svg.append(path);
+  return svg;
+}
+
 /**
- * Find the nearest city/town/suburb/quarter name from OpenFreeMap's already-
- * loaded `place` vector layer to give Google Maps geographic context when a
- * user taps a nearby POI (e.g. `星巴克` + `海老名市`).
+ * Find the nearest city/town and (when close) quarter/neighbourhood name from
+ * OpenFreeMap's already-loaded `place` vector layer so Google Maps can match
+ * both landmarks and local chain branches accurately (e.g. `海老名市 中央`).
  */
-export function nearestAreaName(map, [lon, lat]) {
-  if (!map.getSource('openmaptiles')) return '';
+export function nearestAreaContext(map, [lon, lat]) {
+  if (!map.getSource('openmaptiles')) return { city: '', district: '', full: '' };
   let features;
   try {
     features = map.querySourceFeatures('openmaptiles', { sourceLayer: 'place' });
   } catch {
-    return '';
+    return { city: '', district: '', full: '' };
   }
-  const priority = { city: 1, town: 2, suburb: 3, quarter: 4, village: 5, neighbourhood: 6 };
-  let best = null;
+  const cityPriority = { city: 1, town: 2, suburb: 3, village: 4 };
+  const districtPriority = { quarter: 1, neighbourhood: 2, hamlet: 3 };
+  let bestCity = null;
+  let bestDistrict = null;
   for (const f of features) {
     const cls = f.properties?.class;
-    const rank = priority[cls];
-    if (!rank) continue;
     const pt = pointOf(f.geometry);
     if (!pt) continue;
     const name = cleanName(f.properties?.name) || cleanName(f.properties?.['name:zh-Hant']);
     if (!name) continue;
     const dist = approxMeters(lat, lon, pt[1], pt[0]);
-    if (dist > 25_000) continue;
-    // Prefer city/town within 15 km, else closest suburb/quarter.
-    const score = dist + rank * 900;
-    if (!best || score < best.score) best = { name, score };
+    if (cityPriority[cls] && dist <= 25_000) {
+      const score = dist + cityPriority[cls] * 900;
+      if (!bestCity || score < bestCity.score) bestCity = { name, score };
+    } else if (districtPriority[cls] && dist <= 1_800) {
+      const score = dist + districtPriority[cls] * 200;
+      if (!bestDistrict || score < bestDistrict.score) bestDistrict = { name, score };
+    }
   }
-  return best?.name ?? '';
+  const city = bestCity?.name ?? '';
+  const district = bestDistrict?.name && bestDistrict.name !== city ? bestDistrict.name : '';
+  const full = [city, district].filter(Boolean).join(' ');
+  return { city, district, full };
+}
+
+/** Convenience string returning the best local area context for a map coordinate. */
+export function nearestAreaName(map, lonLat) {
+  return nearestAreaContext(map, lonLat).full;
 }
 
 /** Protected screen-space exclusion boxes around the reply's own numbered pins. */
@@ -1305,49 +1349,48 @@ export function attachNearbyPois(
   if (map.isStyleLoaded?.()) refresh();
   else map.once('load', () => refresh());
 
-  /** Pick the closest rendered nearby POI within a comfortable touch radius of `point`. */
+  /** Pick the closest rendered nearby POI: exact hit on icon/label first, else within touch radius. */
   function pickAt(point, radius = 16) {
     if (!installed || !map.getLayer(POI_LAYER_ID)) return null;
-    const bbox = [
-      [point.x - radius, point.y - radius],
-      [point.x + radius, point.y + radius],
-    ];
-    let hits;
+    const toPoi = (p) => ({
+      id: p.id,
+      tier: Number(p.tier),
+      group: p.group,
+      icon: p.icon,
+      kindLabel: p.kindLabel,
+      displayName: p.displayName,
+      rawName: p.rawName,
+      label: p.label,
+      lat: Number(p.lat),
+      lon: Number(p.lon),
+      bg: p.bg,
+    });
+    const bestFrom = (hits) => {
+      let best = null;
+      for (const hit of hits ?? []) {
+        const p = hit.properties;
+        if (!p?.displayName) continue;
+        const lat = Number(p.lat);
+        const lon = Number(p.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        const screen = map.project([lon, lat]);
+        const dist = Math.hypot(screen.x - point.x, screen.y - point.y);
+        if (!best || dist < best.dist) best = { dist, poi: toPoi(p) };
+      }
+      return best?.poi ?? null;
+    };
     try {
-      hits = map.queryRenderedFeatures(bbox, { layers: [POI_LAYER_ID] });
+      // Exact point hits the rendered icon or any character of its label directly.
+      const exact = bestFrom(map.queryRenderedFeatures(point, { layers: [POI_LAYER_ID] }));
+      if (exact) return exact;
+      const bbox = [
+        [point.x - radius, point.y - radius],
+        [point.x + radius, point.y + radius],
+      ];
+      return bestFrom(map.queryRenderedFeatures(bbox, { layers: [POI_LAYER_ID] }));
     } catch {
       return null;
     }
-    if (!hits?.length) return null;
-    let best = null;
-    for (const hit of hits) {
-      const p = hit.properties;
-      if (!p?.displayName) continue;
-      const lat = Number(p.lat);
-      const lon = Number(p.lon);
-      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-      const screen = map.project([lon, lat]);
-      const dist = Math.hypot(screen.x - point.x, screen.y - point.y);
-      if (!best || dist < best.dist) {
-        best = {
-          dist,
-          poi: {
-            id: p.id,
-            tier: Number(p.tier),
-            group: p.group,
-            icon: p.icon,
-            kindLabel: p.kindLabel,
-            displayName: p.displayName,
-            rawName: p.rawName,
-            label: p.label,
-            lat,
-            lon,
-            bg: p.bg,
-          },
-        };
-      }
-    }
-    return best?.poi ?? null;
   }
 
   function setSelectedPoi(poi) {
