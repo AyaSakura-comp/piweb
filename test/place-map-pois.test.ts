@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AIRPORT_HARVEST_LAYER_ID,
   POI_HARVEST_LAYER_ID,
+  POI_PALETTE,
   classifyPoi,
   computeAdaptiveThresholds,
   deduplicatePois,
@@ -254,5 +255,19 @@ describe('place-map-pois: deduplication & adaptive density gating', () => {
     // Idempotent on second call:
     ensurePoiHarvesterLayers(realStyle);
     expect(realStyle.layers.filter((l) => l.id === POI_HARVEST_LAYER_ID)).toHaveLength(1);
+  });
+
+  it('defines theme-harmonised dark and light palettes with distinct category colours and matching halos', () => {
+    const groups = ['transit', 'landmark', 'lodging', 'food', 'shop', 'park', 'medical', 'civic'] as const;
+    expect(POI_PALETTE.dark.halo).toBe('#1e1f22');
+    expect(POI_PALETTE.light.halo).toBe('#f9f8f4');
+    for (const theme of ['dark', 'light'] as const) {
+      const p = POI_PALETTE[theme];
+      expect(p.glyph).toBeTruthy();
+      const bgs = new Set(groups.map((g) => p[g].bg));
+      const texts = new Set(groups.map((g) => p[g].text));
+      expect(bgs.size).toBe(groups.length);
+      expect(texts.size).toBe(groups.length);
+    }
   });
 });

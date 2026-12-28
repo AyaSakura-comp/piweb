@@ -50,28 +50,39 @@ const HYSTERESIS_BONUS = 14;
 /** Maximum visual width in CJK-character equivalents before ellipsis (keeps every label 1-line). */
 const MAX_LABEL_UNITS = 10.5;
 
-/** Category visual styles: circular badge fill, label colour (dark & light), and human label. */
+/**
+ * Category visual styles harmonised with PiWeb's own themes (public/app.css):
+ * - Dark: Discord-flavoured muted slate neutrals, soft lavender (--thinking),
+ *   forest green (--tool), warm terracotta (claude/terra), and motorway amber
+ *   (--star), keeping the reply's blurple (--accent #5865f2) pins distinct.
+ * - Light: Japanese minimal washi (#f4f2ed) & aizome (#3f5f6f) with traditional
+ *   muted washi tones (藍鉄, 蘇芳, 鳩羽紫, 柿渋, 利休茶, 千歳緑, 茜, 藍鼠).
+ */
 export const POI_PALETTE = {
   dark: {
-    transit: { bg: '#3b82f6', text: '#7ec0ff', rim: 'rgba(255,255,255,0.28)' },
-    landmark: { bg: '#db4c8a', text: '#f597c0', rim: 'rgba(255,255,255,0.25)' },
-    lodging: { bg: '#8a63e6', text: '#c2a8ff', rim: 'rgba(255,255,255,0.25)' },
-    food: { bg: '#e07026', text: '#f6a464', rim: 'rgba(255,255,255,0.25)' },
-    shop: { bg: '#c99622', text: '#ecc55a', rim: 'rgba(255,255,255,0.25)' },
-    park: { bg: '#2fa35e', text: '#74d99b', rim: 'rgba(255,255,255,0.25)' },
-    medical: { bg: '#dc555a', text: '#f5999c', rim: 'rgba(255,255,255,0.25)' },
-    civic: { bg: '#64819e', text: '#a3bdd6', rim: 'rgba(255,255,255,0.25)' },
+    transit: { bg: '#4e78b5', text: '#8cb8f0', rim: 'rgba(242,243,245,0.24)' },
+    landmark: { bg: '#b86485', text: '#e6a4be', rim: 'rgba(242,243,245,0.22)' },
+    lodging: { bg: '#836ec4', text: '#c4b5fd', rim: 'rgba(242,243,245,0.22)' },
+    food: { bg: '#cf7a46', text: '#f0b48c', rim: 'rgba(242,243,245,0.22)' },
+    shop: { bg: '#b49242', text: '#e2c77c', rim: 'rgba(242,243,245,0.22)' },
+    park: { bg: '#3e8e5c', text: '#86d1a0', rim: 'rgba(242,243,245,0.22)' },
+    medical: { bg: '#bd525a', text: '#ec9ba1', rim: 'rgba(242,243,245,0.22)' },
+    civic: { bg: '#68788c', text: '#b5c1cf', rim: 'rgba(242,243,245,0.22)' },
+    glyph: '#f2f3f5',
+    shadow: 'rgba(0,0,0,0.34)',
     halo: '#1e1f22',
   },
   light: {
-    transit: { bg: '#2563eb', text: '#1d4ed8', rim: '#ffffff' },
-    landmark: { bg: '#c82d72', text: '#a81e5c', rim: '#ffffff' },
-    lodging: { bg: '#6d44cf', text: '#5630b0', rim: '#ffffff' },
-    food: { bg: '#cc5a10', text: '#a94608', rim: '#ffffff' },
-    shop: { bg: '#a8790f', text: '#855d08', rim: '#ffffff' },
-    park: { bg: '#208749', text: '#176938', rim: '#ffffff' },
-    medical: { bg: '#c93339', text: '#a62328', rim: '#ffffff' },
-    civic: { bg: '#4a6785', text: '#36506b', rim: '#ffffff' },
+    transit: { bg: '#3d637d', text: '#2c4d64', rim: '#fbfaf7' },
+    landmark: { bg: '#965169', text: '#7a3a52', rim: '#fbfaf7' },
+    lodging: { bg: '#6e5c87', text: '#574570', rim: '#fbfaf7' },
+    food: { bg: '#b8682e', text: '#914d1b', rim: '#fbfaf7' },
+    shop: { bg: '#8f7934', text: '#6e5b1e', rim: '#fbfaf7' },
+    park: { bg: '#3d7557', text: '#2b5b41', rim: '#fbfaf7' },
+    medical: { bg: '#a83e3e', text: '#8a2d2d', rim: '#fbfaf7' },
+    civic: { bg: '#5d6c77', text: '#45525c', rim: '#fbfaf7' },
+    glyph: '#fbfaf7',
+    shadow: 'rgba(45,43,38,0.22)',
     halo: '#f9f8f4',
   },
 };
@@ -638,10 +649,10 @@ export function ensurePoiHarvesterLayers(style) {
 
 // ── crisp Apple-Maps-style Canvas icons ────────────────────────────────────
 
-function drawGlyph(ctx, key) {
+function drawGlyph(ctx, key, glyphColor = '#ffffff') {
   ctx.save();
-  ctx.fillStyle = '#ffffff';
-  ctx.strokeStyle = '#ffffff';
+  ctx.fillStyle = glyphColor;
+  ctx.strokeStyle = glyphColor;
   ctx.lineWidth = 1.65;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -713,7 +724,7 @@ function drawGlyph(ctx, key) {
       ctx.fillStyle = 'rgba(0,0,0,0.28)';
       roundRect(ctx, -3.3, -3.5, 6.6, 3.5, 0.8);
       ctx.fill();
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = glyphColor;
       ctx.fillRect(-3.6, 3.6, 1.8, 1.8);
       ctx.fillRect(1.8, 3.6, 1.8, 1.8);
       break;
@@ -928,7 +939,7 @@ function makeBadgeImage(doc, spec, palette, ratio) {
 
   // Subtle ground shadow so badges pop cleanly over roads and parks.
   ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.34)';
+  ctx.shadowColor = palette.shadow ?? 'rgba(0,0,0,0.34)';
   ctx.shadowBlur = 2.4;
   ctx.shadowOffsetY = 0.8;
   ctx.fillStyle = tone.bg;
@@ -952,11 +963,11 @@ function makeBadgeImage(doc, spec, palette, ratio) {
   }
   ctx.stroke();
 
-  // Centred white category icon glyph.
+  // Centred theme-matched category icon glyph.
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(0.86, 0.86);
-  drawGlyph(ctx, spec.key);
+  drawGlyph(ctx, spec.key, palette.glyph ?? '#ffffff');
   ctx.restore();
 
   return ctx.getImageData(0, 0, px, px);
