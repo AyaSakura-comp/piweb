@@ -29,6 +29,14 @@
  * Model text only ever reaches the DOM as text nodes and URL query values.
  */
 
+import {
+  attachNearbyPois,
+  ensurePoiHarvesterLayers,
+  nearestAreaName,
+  pinProtectedBoxes,
+  poiLookupQuery,
+} from './place-map-pois.js';
+
 /** More than this is a list, not a map. */
 export const MAX_PLACES = 10;
 /** The block must hold still this long on screen before its places are looked up. */
@@ -549,6 +557,7 @@ export function tone(style, theme) {
     for (const [property, colour] of Object.entries(toneOf(layer))) paint[property] = palette[colour];
     if (layer.type === 'symbol') paint['text-halo-width'] = 1.2;
   }
+  ensurePoiHarvesterLayers(style);
   return style;
 }
 const CJK_FONT = '"PingFang TC", "Noto Sans TC", "Noto Sans CJK TC", "Microsoft JhengHei", sans-serif';
@@ -664,10 +673,18 @@ async function drawOnce(points, width, height, bottom, theme, ratio) {
   if (single) Object.assign(options, { center: lonLats[0], zoom: 14 });
   else Object.assign(options, { bounds: span, fitBoundsOptions: { padding, maxZoom: CLOSE_ZOOM } });
   let map;
+  let nearby;
   try {
     map = new lib.Map(options);
     // One place sits in the middle of the map above the cards.
     if (single) map.jumpTo({ center: lonLats[0], zoom: 14, padding: { top: 0, left: 0, right: 0, bottom } });
+    nearby = attachNearbyPois(map, {
+      doc,
+      theme,
+      mode: 'inline',
+      getProtectedBoxes: () => pinProtectedBoxes(map, points),
+      getInsets: () => ({ top: 26, bottom: Math.max(24, bottom - 10), left: 8, right: 8 }),
+    });
     await new Promise((done) => {
       const timer = setTimeout(done, DRAW_TIMEOUT_MS);
       map.once('idle', () => {
@@ -675,6 +692,8 @@ async function drawOnce(points, width, height, bottom, theme, ratio) {
         done();
       });
     });
+    const refreshed = nearby.refresh();
+    if (refreshed?.changed) await settled(map, 'idle', 1500);
     const at = lonLats.map((lonLat) => map.project(lonLat));
     // What the picture's middle shows, and how close: a live map made there
     // shows the same (`goLive()`).
@@ -684,6 +703,7 @@ async function drawOnce(points, width, height, bottom, theme, ratio) {
     if (!blob) throw new Error('map picture failed');
     return { url: URL.createObjectURL(blob), at: at.map(({ x, y }) => ({ x, y })), camera };
   } finally {
+    nearby?.dispose();
     map?.remove();
     host.remove();
   }
@@ -1167,7 +1187,7 @@ function goLive(card) {
   // Inline: MapLibre's own stylesheet makes its container `position: relative`.
   host.style.cssText = 'position:absolute;inset:0';
   state.view.prepend(host);
-  const live = { map: null, host, shown: false, idle: 0, then: [] };
+  const live = { map: null, nearby: null, host, shown: false, idle: 0, then: [] };
   state.live = live;
   liveObserver ??= new IntersectionObserver((entries) => {
     for (const entry of entries) {
@@ -1201,6 +1221,18 @@ function goLive(card) {
     });
     live.map.on('move', () => {
       if (live.shown) placePins(state, pinsOn(live.map, state));
+    });
+    live.nearby = attachNearbyPois(live.map, {
+      doc,
+      theme: themeNow(),
+      mode: 'inline',
+      getProtectedBoxes: () => pinProtectedBoxes(live.map, state.located.map((p) => p.point)),
+      getInsets: () => ({
+        top: 38,
+        bottom: Math.round(state.cards.offsetHeight + 18),
+        left: 8,
+        right: 8,
+      }),
     });
     follow(state);
     await settled(live.map, 'load', DRAW_TIMEOUT_MS);
@@ -1279,6 +1311,7 @@ async function rest(card, { keep = true } = {}) {
   state.shift = NO_SHIFT;
   delete card.dataset.live;
   showShift(state);
+  live.nearby?.dispose();
   map?.remove();
   live.host.remove();
 }
@@ -1909,6 +1942,51 @@ export function placeInfoCard(doc, info, { onToggle = () => {} } = {}) {
   return card;
 }
 
+/**
+ * Compact frosted card for a tapped nearby POI while Google Maps details are
+ * loading or when Google has no extra card for that spot.
+ */
+function nearbyPoiCard(doc, poi, query, { loading = false } = {}) {
+  const card = doc.createElement('div');
+  card.className = 'place-map-info place-map-info-poi';
+  card.setAttribute('role', 'group');
+  card.setAttribute('aria-label', `${poi.kindLabel}：${poi.displayName}`);
+  const main = externalLink(doc, 'place-map-info-main', placeSearchUrl(query), '');
+  main.removeAttribute('aria-label');
+  const badge = doc.createElement('span');
+  badge.className = 'place-map-info-poi-badge';
+  const dot = doc.createElement('span');
+  dot.className = 'place-map-info-poi-dot';
+  if (poi.bg) dot.style.background = poi.bg;
+  const kind = doc.createElement('span');
+  kind.textContent = poi.kindLabel;
+  badge.append(dot, kind);
+  const name = doc.createElement('span');
+  name.className = 'place-map-info-name';
+  name.textContent = poi.displayName;
+  main.append(badge, name);
+  if (loading) {
+    const status = doc.createElement('span');
+    status.className = 'place-map-info-meta place-map-info-poi-loading';
+    status.textContent = '載入詳細資訊…';
+    main.append(status);
+  }
+  card.append(main);
+  const row = doc.createElement('div');
+  row.className = 'place-map-info-actions';
+  const maps = externalLink(doc, 'place-map-info-action', placeSearchUrl(query), `在 Google 地圖開啟 ${poi.displayName}`);
+  const mapsText = doc.createElement('span');
+  mapsText.textContent = 'Google 地圖';
+  maps.append(svgIcon(doc, ADDRESS_PATH), mapsText);
+  const dir = externalLink(doc, 'place-map-info-action', placeDirectionsUrl(query), `導航到 ${poi.displayName}`);
+  const dirText = doc.createElement('span');
+  dirText.textContent = '導航';
+  dir.append(svgIcon(doc, GO_PATH), dirText);
+  row.append(maps, dir);
+  card.append(row);
+  return card;
+}
+
 function loadMapLibreCss(doc) {
   const href = `${MAPLIBRE_DIR}maplibre-gl.css`;
   let link = doc.querySelector(`link[href="${href}"]`);
@@ -1956,9 +2034,10 @@ export async function openPlaceMapViewer(card) {
   lost.hidden = true;
   let map = null;
   let lib = null;
+  let nearby = null;
   const pins = [];
-  // Google's card over the place in front (placeInfo), one at a time. A tap on
-  // the map elsewhere puts it away; its pin brings it back.
+  // Google's card over the place in front (placeInfo), or over a tapped nearby
+  // POI, one at a time. A tap on the map elsewhere puts it away.
   let info = null;
   let infoFor = -1;
   let movedByHand = false;
@@ -1966,6 +2045,7 @@ export async function openPlaceMapViewer(card) {
     infoFor = -1;
     info?.remove();
     info = null;
+    nearby?.setSelectedPoi(null);
   };
   /**
    * Where `element` lies in the overlay, in the map's own pixels: the overlay
@@ -2049,6 +2129,35 @@ export async function openPlaceMapViewer(card) {
     if (bringing && !movedByHand) bringInSight(place, anchor, 350);
     else keepInSight(anchor);
   };
+  /** Info card over a tapped nearby POI: instant feedback, upgraded with Google/Tabelog data when found. */
+  const showNearbyPoi = async (poi) => {
+    if (infoFor === poi.id && info) return;
+    hideInfo();
+    infoFor = poi.id;
+    nearby?.setSelectedPoi(poi);
+    movedByHand = false;
+    const area = nearestAreaName(map, [poi.lon, poi.lat]);
+    const query = poiLookupQuery(poi, area);
+    const onToggle = (open) => {
+      if (!open) return;
+      movedByHand = false;
+      keepInSight(anchor);
+    };
+    const anchor = doc.createElement('div');
+    anchor.className = 'place-map-info-anchor';
+    const cached = infoAtHand(query);
+    if (cached) anchor.append(placeInfoCard(doc, cached, { onToggle }));
+    else anchor.append(nearbyPoiCard(doc, poi, query, { loading: cached === undefined }));
+    info = new lib.Marker({ element: anchor, anchor: 'bottom', offset: [0, -18] })
+      .setLngLat([poi.lon, poi.lat])
+      .addTo(map);
+    keepInSight(anchor);
+    if (cached !== undefined) return;
+    const found = await placeInfo(query);
+    if (viewer !== record || !map || infoFor !== poi.id || !anchor.isConnected) return;
+    anchor.replaceChildren(found ? placeInfoCard(doc, found, { onToggle }) : nearbyPoiCard(doc, poi, query, { loading: false }));
+    keepInSight(anchor);
+  };
   /** Card `index` in front: its pin stands out; another place's Google card goes. */
   const front = (index) => {
     for (const pin of pins) pin.setAttribute('aria-pressed', String(Number(pin.dataset.index) === index));
@@ -2113,6 +2222,8 @@ export async function openPlaceMapViewer(card) {
     if (viewer !== record) return;
     viewer = null;
     doc.removeEventListener('keydown', onKey, true);
+    nearby?.dispose();
+    nearby = null;
     map?.remove();
     overlay.remove();
     photosAhead.clear();
@@ -2185,11 +2296,33 @@ export async function openPlaceMapViewer(card) {
     }
     for (const pin of pins) pin.setAttribute('aria-pressed', String(Number(pin.dataset.index) === shown));
     lost.hidden = state.located.some((p) => p.index === shown);
+    nearby = attachNearbyPois(map, {
+      doc,
+      theme: themeNow(),
+      mode: 'viewer',
+      getProtectedBoxes: () => pinProtectedBoxes(map, state.located.map((p) => p.point)),
+      getInsets: () => ({
+        top: Math.max(54, placeIn(close).bottom + 6),
+        bottom: Math.max(76, overlay.offsetHeight - placeIn(cards).top + 8),
+        left: 10,
+        right: 10,
+      }),
+      onUpdate: ({ selected, stats }) => {
+        overlay.dataset.nearbyPois = String(selected.length);
+        overlay.dataset.nearbyTier = String(stats.maxTier);
+      },
+    });
     map.on('movestart', (event) => {
       if (event.originalEvent) movedByHand = true;
     });
     map.on('click', (event) => {
-      if (!event.originalEvent?.target?.closest?.('.place-map-viewer-pin, .place-map-info-anchor')) hideInfo();
+      if (event.originalEvent?.target?.closest?.('.place-map-viewer-pin, .place-map-info-anchor')) return;
+      const hit = nearby?.pickAt(event.point);
+      if (hit) {
+        void showNearbyPoi(hit);
+        return;
+      }
+      hideInfo();
     });
     overlay.dataset.state = 'ready';
     const front = state.located.find((p) => p.index === shown);
@@ -2281,6 +2414,13 @@ export async function placeMapStill(host, places, { camera = null, pan = null, s
       wrap.append(pin);
       new lib.Marker({ element: wrap, anchor: 'bottom' }).setLngLat([place.point[1], place.point[0]]).addTo(map);
     }
+    const nearby = attachNearbyPois(map, {
+      doc,
+      theme,
+      mode: 'inline',
+      getProtectedBoxes: () => pinProtectedBoxes(map, located.map((p) => p.point)),
+      getInsets: () => ({ top: 24, bottom: Math.max(24, room + 10), left: 8, right: 8 }),
+    });
     await new Promise((done) => {
       const timer = setTimeout(done, DRAW_TIMEOUT_MS);
       map.once('idle', () => {
@@ -2288,8 +2428,16 @@ export async function placeMapStill(host, places, { camera = null, pan = null, s
         done();
       });
     });
+    const refreshed = nearby.refresh();
+    if (refreshed?.changed) await settled(map, 'idle', 1500);
     const { lng, lat } = map.unproject(middle());
-    return { camera: { center: [lng, lat], zoom: map.getZoom() }, remove: () => map.remove() };
+    return {
+      camera: { center: [lng, lat], zoom: map.getZoom() },
+      remove: () => {
+        nearby.dispose();
+        map.remove();
+      },
+    };
   } catch (error) {
     map.remove();
     throw error;
