@@ -113,6 +113,10 @@ describe.skipIf(!PI_BIN)('piweb-reply-format inside a real Pi session', () => {
     expect(withPiweb).toContain(USER_APPEND);
     expect(count(withPiweb, PLACE_MAP_GUIDANCE)).toBe(1);
     expect(withPiweb.indexOf(PLACE_MAP_GUIDANCE)).toBeGreaterThan(withPiweb.indexOf(USER_APPEND));
+    expect(PLACE_MAP_GUIDANCE).toContain('`map`');
+    expect(PLACE_MAP_GUIDANCE).toContain('`name | address`');
+    expect(PLACE_MAP_GUIDANCE).toMatch(/DO NOT output any ```map block/i);
+    expect(PLACE_MAP_GUIDANCE).toMatch(/NEVER write an empty block or placeholders/i);
     expect(without).toContain(USER_APPEND);
     expect(without).not.toContain(PLACE_MAP_GUIDANCE);
   }, 90_000);
