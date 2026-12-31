@@ -719,7 +719,16 @@ class RpcSession {
                   .join('\n');
           if (text) await transport.sendNotice?.(jid, text, fence);
         }
-        if (this.autonomousStream) await this.autonomousStream(event);
+        if (this.autonomousStream) {
+          await this.autonomousStream(event);
+        } else if (
+          event.type === 'compaction_end' &&
+          event.reason !== 'manual' &&
+          event.result &&
+          !event.aborted
+        ) {
+          await transport.createEventStreamer(jid, fence)(event);
+        }
         if (event.type === 'message_end' && event.message?.role === 'assistant') {
           this.autonomousText = (event.message.content || [])
             .filter((c: any) => c.type === 'text')
