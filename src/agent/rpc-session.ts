@@ -35,6 +35,7 @@ import { logger } from '../logger.js';
 import { repairSessionForContinue, resolveChannelSessionDir } from '../session/path.js';
 import { formatStreamError, resolvePiSpawn, type RpcImageAttachment } from './invoke.js';
 import { piDefaultModelRef } from './pi-default-model.js';
+import { piLifeMemorySpawn } from './life-memory.js';
 import { piReplyFormatSpawn } from './reply-format.js';
 import { piSecretSpawn } from './secret-handoff.js';
 import type { AgentResult } from '../types.js';
@@ -409,6 +410,7 @@ class RpcSession {
         );
       const secretSpawn = piSecretSpawn(this.folder);
       const formatSpawn = piReplyFormatSpawn();
+      const lifeMemorySpawn = piLifeMemorySpawn(this.isLife());
       const args = [
         '--mode',
         'rpc',
@@ -417,6 +419,7 @@ class RpcSession {
         '--continue',
         ...secretSpawn.args,
         ...formatSpawn.args,
+        ...lifeMemorySpawn.args,
       ];
       if (this.opts.model) args.push('--model', this.opts.model);
       if (this.opts.thinking) args.push('--thinking', this.opts.thinking);
@@ -430,6 +433,7 @@ class RpcSession {
           PIWEB_CHANNEL_FOLDER: this.folder,
           ...secretSpawn.env,
           ...formatSpawn.env,
+          ...lifeMemorySpawn.env,
         },
         stdio: ['pipe', 'pipe', 'pipe'],
       });

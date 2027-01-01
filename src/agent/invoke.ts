@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { type AttachmentMeta } from '../discord/attachments.js';
 import { config } from '../config.js';
 import { piDefaultModelRef } from './pi-default-model.js';
+import { piLifeMemorySpawn } from './life-memory.js';
 import { piReplyFormatSpawn } from './reply-format.js';
 import { piSecretSpawn } from './secret-handoff.js';
 import { publishParent } from '../session/parent-publication.js';
@@ -458,12 +459,14 @@ export async function invokeAgent(
   // Discord channel and to keep reusing the most recent session inside it.
   const secretSpawn = piSecretSpawn(channelFolder);
   const formatSpawn = piReplyFormatSpawn();
+  const lifeMemorySpawn = piLifeMemorySpawn(opts?.channelJid === 'web:life');
   const args: string[] = [
     '--session-dir',
     sessionDir,
     '--continue',
     ...secretSpawn.args,
     ...formatSpawn.args,
+    ...lifeMemorySpawn.args,
   ];
 
   // Model
@@ -551,6 +554,7 @@ export async function invokeAgent(
         PIWEB_CHANNEL_FOLDER: channelFolder,
         ...secretSpawn.env,
         ...formatSpawn.env,
+        ...lifeMemorySpawn.env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
