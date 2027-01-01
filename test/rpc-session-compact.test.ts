@@ -168,7 +168,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     }
   });
 
-  it('surfaces idle background compaction_end on a parked Life session without taking a lease', async () => {
+  it('surfaces idle background compaction trigger and switch on a parked Life session without taking a lease', async () => {
     const root = mkdtempSync(join(tmpdir(), 'piweb-rpc-life-bg-compact-'));
     tempDirs.push(root);
     const fakePi = join(root, 'fake-pi-life-bg.mjs');
@@ -197,10 +197,26 @@ const timer = setInterval(() => {
   if (!fs.existsSync(${JSON.stringify(triggerFile)})) return;
   clearInterval(timer);
   send({
+    type: 'background_compaction',
+    phase: 'summarizing',
+    tokensBefore: 195647,
+    resumed: false,
+  });
+  send({
+    type: 'background_compaction',
+    phase: 'prefilling',
+    tokensBefore: 195647,
+    resumed: false,
+  });
+  send({
     type: 'compaction_end',
     reason: 'threshold',
     aborted: false,
     willRetry: false,
+    background: true,
+    kvWarmed: true,
+    kvPromptTokens: 42000,
+    kvPromptMs: 12500,
     result: { summary: 'life bg summary', firstKeptEntryId: 'e1', tokensBefore: 195647, estimatedTokensAfter: 38000 },
   });
 }, 10);
@@ -241,9 +257,13 @@ const timer = setInterval(() => {
         () => {
           const rows = db
             .getRecentWebEvents(life.jid, 50)
-            .filter((e) => e.kind === 'system' && e.role === 'compacted');
-          expect(rows).toHaveLength(1);
+            .filter((e) => e.kind === 'system' && (e.role === 'compacting' || e.role === 'compacted'));
+          expect(rows).toHaveLength(2);
+          expect(rows[0]!.role).toBe('compacting');
           expect(rows[0]!.content).toContain('195,647');
+          expect(rows[1]!.role).toBe('compacted');
+          expect(rows[1]!.content).toContain('195,647');
+          expect(rows[1]!.content).toContain('42,000 tokens in 12.5s');
         },
         { timeout: 3000 },
       );

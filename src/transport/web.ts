@@ -531,6 +531,29 @@ export const webTransport: Transport = {
         return;
       }
 
+      // Background double-buffer compaction trigger: notify once per checkpoint
+      // (skip pause/resume churn) using the same system notice style as compacted.
+      if (
+        event.type === 'background_compaction' &&
+        event.phase === 'summarizing' &&
+        !event.resumed
+      ) {
+        const before = Number(event.tokensBefore ?? 0);
+        const tokensPart = before > 0 ? ` — ${before.toLocaleString('en-US')} tokens` : '';
+        writeEvent(
+          {
+            channelJid: jid,
+            kind: 'system',
+            role: 'compacting',
+            content:
+              `Background compaction triggered${tokensPart}. Summarising older turns and ` +
+              `warming KV cache in the background; you can keep chatting without waiting.`,
+          },
+          fence,
+        );
+        return;
+      }
+
       // Context compaction. pi compacts on its own once the context approaches
       // the model's window (settings.compaction in ~/.pi/agent/settings.json),
       // replacing older turns with a summary. Without this the only visible
@@ -539,7 +562,24 @@ export const webTransport: Transport = {
       // size it compacted away from; pi reports no "after", so don't invent one.
       if (event.type === 'compaction_end' && event.result && !event.aborted) {
         const before = Number(event.result.tokensBefore ?? 0);
-        const reason = event.reason === 'overflow' ? 'context overflowed' : 'context threshold';
+        const isBackground = Boolean(event.background);
+        const kvNote =
+          isBackground && event.kvWarmed
+            ? typeof event.kvPromptTokens === 'number' && event.kvPromptTokens > 0
+              ? ` · KV cache prefilled (${event.kvPromptTokens.toLocaleString('en-US')} tokens${
+                  typeof event.kvPromptMs === 'number' && event.kvPromptMs > 0
+                    ? ` in ${(event.kvPromptMs / 1000).toFixed(1)}s`
+                    : ''
+                })`
+              : ' · KV cache prefilled'
+            : '';
+        const content = isBackground
+          ? `Compacted the context (background) — ${before.toLocaleString('en-US')} tokens ` +
+            `summarised${kvNote}. Switched to the compacted buffer; older turns are now a ` +
+            `summary, recent ones were kept, and pi continues in the same session.`
+          : `Compacted the context (${event.reason === 'overflow' ? 'context overflowed' : 'context threshold'}) — ` +
+            `${before.toLocaleString('en-US')} tokens summarised. Older turns are now a ` +
+            `summary; recent ones were kept, and pi continues in the same session.`;
         writeEvent(
           {
             channelJid: jid,
@@ -547,10 +587,7 @@ export const webTransport: Transport = {
             role: 'compacted',
             // No leading emoji: the row already renders as "ⓘ compacted", and the
             // obvious pick (🗜) has no glyph in the UI font and shows as tofu.
-            content:
-              `Compacted the context (${reason}) — ${before.toLocaleString('en-US')} tokens ` +
-              `summarised. Older turns are now a summary; recent ones were kept, and pi ` +
-              `continues in the same session.`,
+            content,
           },
           fence,
         );

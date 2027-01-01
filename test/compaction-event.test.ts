@@ -84,4 +84,45 @@ describe('compaction events', () => {
       db.closeDb();
     }
   });
+
+  it('writes system notices on background compaction trigger and switch without spamming on pause/resume', async () => {
+    const { db, stream } = await setup();
+    try {
+      await stream({
+        type: 'background_compaction',
+        phase: 'summarizing',
+        tokensBefore: 168715,
+        resumed: false,
+      });
+      // Pause/resume/prefill transitions should not emit duplicate system rows.
+      await stream({ type: 'background_compaction', phase: 'paused_summary', tokensBefore: 168715, reason: 'prompt' });
+      await stream({ type: 'background_compaction', phase: 'summarizing', tokensBefore: 168715, resumed: true });
+      await stream({ type: 'background_compaction', phase: 'prefilling', tokensBefore: 168715, resumed: false });
+
+      await stream({
+        type: 'compaction_end',
+        reason: 'threshold',
+        aborted: false,
+        willRetry: false,
+        background: true,
+        kvWarmed: true,
+        kvPromptTokens: 38157,
+        kvPromptMs: 18200,
+        result: { summary: '…', firstKeptEntryId: 'abc', tokensBefore: 168715 },
+      });
+
+      const events = systemEvents(db);
+      expect(events).toHaveLength(2);
+      expect(events[0].role).toBe('compacting');
+      expect(events[0].content).toContain('Background compaction triggered');
+      expect(events[0].content).toContain('168,715');
+      expect(events[1].role).toBe('compacted');
+      expect(events[1].content).toContain('Compacted the context (background)');
+      expect(events[1].content).toContain('168,715');
+      expect(events[1].content).toContain('38,157 tokens in 18.2s');
+      expect(events[1].content).toContain('Switched to the compacted buffer');
+    } finally {
+      db.closeDb();
+    }
+  });
 });

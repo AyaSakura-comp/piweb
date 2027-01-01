@@ -693,6 +693,13 @@ class RpcSession {
   }
 
   private isIdleBackgroundCompactionEvent(event: any): boolean {
+    if (
+      event?.type === 'background_compaction' &&
+      event.phase === 'summarizing' &&
+      !event.resumed
+    ) {
+      return true;
+    }
     return (
       event?.type === 'compaction_end' &&
       event.reason !== 'manual' &&
