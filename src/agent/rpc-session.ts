@@ -670,7 +670,14 @@ class RpcSession {
     // Completion wakes may start an entire new turn after pending was cleared.
     // Use the RPC's OWN durable lease and a fresh streamer, never the expired
     // queue turn callback. Serialize delivery so history and typing stay ordered.
-    if (!turn && this.opts.channelJid && this.renewOwnership()) this.deliverAutonomous(event);
+    // Parked Life sessions have no durable lease so New Life stays unblocked,
+    // yet background compaction can finish while parked: deliver that fenced
+    // system notice as long as this generation still owns the channel.
+    const deliverParkedCompaction =
+      this.parked && this.isIdleBackgroundCompactionEvent(event) && this.generationCurrent();
+    if (!turn && this.opts.channelJid && (this.renewOwnership() || deliverParkedCompaction)) {
+      this.deliverAutonomous(event);
+    }
 
     if (event.type === 'agent_start' || event.type === 'turn_start') this.streaming = true;
     // An extension consumed the prompt (input handler/command): no agent run
@@ -685,6 +692,15 @@ class RpcSession {
     }
   }
 
+  private isIdleBackgroundCompactionEvent(event: any): boolean {
+    return (
+      event?.type === 'compaction_end' &&
+      event.reason !== 'manual' &&
+      Boolean(event.result) &&
+      !event.aborted
+    );
+  }
+
   private deliverAutonomous(event: any): void {
     const proc = this.proc;
     const queueDelivery = this.queueDelivery;
@@ -692,7 +708,9 @@ class RpcSession {
     this.autonomousDrain = this.autonomousDrain
       .then(async () => {
         await queueDelivery;
-        if (proc !== this.proc || !this.renewOwnership()) return;
+        const allowParkedCompaction =
+          this.parked && this.isIdleBackgroundCompactionEvent(event) && this.generationCurrent();
+        if (proc !== this.proc || (!this.renewOwnership() && !allowParkedCompaction)) return;
         const jid = this.opts.channelJid!;
         const fence: ChannelWriteFence = {
           expectedFolder: this.folder,
@@ -721,13 +739,9 @@ class RpcSession {
         }
         if (this.autonomousStream) {
           await this.autonomousStream(event);
-        } else if (
-          event.type === 'compaction_end' &&
-          event.reason !== 'manual' &&
-          event.result &&
-          !event.aborted
-        ) {
+        } else if (this.isIdleBackgroundCompactionEvent(event)) {
           await transport.createEventStreamer(jid, fence)(event);
+          if (allowParkedCompaction) this.armIdleTimer();
         }
         if (event.type === 'message_end' && event.message?.role === 'assistant') {
           this.autonomousText = (event.message.content || [])

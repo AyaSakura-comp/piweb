@@ -12,7 +12,7 @@ afterEach(async () => {
     await rpc.closeAllRpcSessions();
   } catch {}
   vi.resetModules();
-  for (const key of ['PI_BIN', 'PI_CWD', 'SESSIONS_DIR', 'RPC_IDLE_TIMEOUT_MS']) {
+  for (const key of ['DB_PATH', 'LIFE_RPC_RESIDENT', 'PI_BIN', 'PI_CWD', 'SESSIONS_DIR', 'RPC_IDLE_TIMEOUT_MS']) {
     if (originalEnv[key] === undefined) delete process.env[key];
     else process.env[key] = originalEnv[key];
   }
@@ -161,6 +161,96 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         .getRecentWebEvents('web:bgcomp', 50)
         .filter((e) => e.kind === 'system' && e.role === 'compacted');
       expect(eventsAfterManual).toHaveLength(1);
+    } finally {
+      const rpc = await import('../src/agent/rpc-session.js');
+      await rpc.closeAllRpcSessions();
+      db.closeDb();
+    }
+  });
+
+  it('surfaces idle background compaction_end on a parked Life session without taking a lease', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'piweb-rpc-life-bg-compact-'));
+    tempDirs.push(root);
+    const fakePi = join(root, 'fake-pi-life-bg.mjs');
+    const triggerFile = join(root, 'emit-bg-compact');
+    writeFileSync(
+      fakePi,
+      `#!/usr/bin/env node
+import fs from 'node:fs';
+import readline from 'node:readline';
+const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const command = JSON.parse(line);
+  if (command.type === 'get_state') {
+    send({ type: 'response', command: 'get_state', id: command.id, success: true, data: {} });
+  } else if (command.type === 'prompt') {
+    send({ type: 'response', command: 'prompt', success: true });
+    send({ type: 'agent_start' });
+    const message = { role: 'assistant', content: [{ type: 'text', text: 'life turn done' }], stopReason: 'stop' };
+    send({ type: 'message_start', message });
+    send({ type: 'message_end', message });
+    send({ type: 'agent_end', messages: [message], willRetry: false });
+    send({ type: 'agent_settled' });
+  }
+});
+const timer = setInterval(() => {
+  if (!fs.existsSync(${JSON.stringify(triggerFile)})) return;
+  clearInterval(timer);
+  send({
+    type: 'compaction_end',
+    reason: 'threshold',
+    aborted: false,
+    willRetry: false,
+    result: { summary: 'life bg summary', firstKeptEntryId: 'e1', tokensBefore: 195647, estimatedTokensAfter: 38000 },
+  });
+}, 10);
+`,
+    );
+    chmodSync(fakePi, 0o755);
+    process.env.DB_PATH = ':memory:';
+    process.env.PI_BIN = fakePi;
+    process.env.PI_CWD = root;
+    process.env.SESSIONS_DIR = join(root, 'sessions');
+    process.env.RPC_IDLE_TIMEOUT_MS = '60000';
+    process.env.LIFE_RPC_RESIDENT = 'true';
+    vi.resetModules();
+
+    const db = await import('../src/db.js');
+    const { setTransport } = await import('../src/transport/index.js');
+    const { webTransport } = await import('../src/transport/web.js');
+    db.initDb();
+    setTransport(webTransport);
+    const life = db.getOrCreateLifeChannel().channel;
+
+    try {
+      const rpc = await import('../src/agent/rpc-session.js');
+      const session = rpc.getRpcSession(life.folder, {
+        cwd: root,
+        channelJid: life.jid,
+        channelStorageToken: life.storageToken,
+        channelOwnershipEpoch: life.ownershipEpoch,
+      });
+      await expect(session.prompt('hello life')).resolves.toMatchObject({ ok: true, text: 'life turn done' });
+      expect(rpc.parkRpcSession(life.folder)).toBe(true);
+      expect(session.isParked).toBe(true);
+      expect(rpc.rpcSessionLeaseId(life.folder)).toBeUndefined();
+
+      // Trigger idle background compaction while Life is parked (lease released)
+      writeFileSync(triggerFile, 'go');
+      await vi.waitFor(
+        () => {
+          const rows = db
+            .getRecentWebEvents(life.jid, 50)
+            .filter((e) => e.kind === 'system' && e.role === 'compacted');
+          expect(rows).toHaveLength(1);
+          expect(rows[0]!.content).toContain('195,647');
+        },
+        { timeout: 3000 },
+      );
+
+      // Must remain parked with NO archive-blocking lease so New Life stays unblocked!
+      expect(session.isParked).toBe(true);
+      expect(rpc.rpcSessionLeaseId(life.folder)).toBeUndefined();
     } finally {
       const rpc = await import('../src/agent/rpc-session.js');
       await rpc.closeAllRpcSessions();
