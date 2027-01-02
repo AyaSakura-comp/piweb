@@ -193,7 +193,7 @@ test('the mic button streams speech into the chat composer, keeps the keyboard a
   await expect(composer).toHaveClass(/voice-listening/);
   await expect(input).toHaveAttribute('placeholder', '說話即可輸入…');
   expect(server.sessions[0]).toMatchObject({
-    audio: { input: { transcription: { model: 'komorebi-transcribe2' } } },
+    audio: { input: { transcription: { model: 'komorebi-qwen3tw' } } },
     komorebi: { refine: 'cpu-e2b' },
   });
 
@@ -416,7 +416,7 @@ for (const theme of ['dark', 'light']) {
       type: 'komorebi.backends',
       state: asr === 'unavailable' ? 'unavailable' : [asr, refine].includes('starting') ? 'starting' : 'ready',
       backends: [
-        { role: 'asr', name: 'transcribe2', state: asr, reason: asr === 'unavailable' ? reason : '' },
+        { role: 'asr', name: 'qwen3tw', state: asr, reason: asr === 'unavailable' ? reason : '' },
         { role: 'refine', name: 'cpu-e2b', state: refine, reason: refine === 'unavailable' ? reason : '' },
       ],
     });
@@ -964,7 +964,7 @@ test('a browser that saved the old default (LFM3) cleans up with Gemma 4; LFM3 p
   await page.locator('#composer .voice-ime-btn').click();
   await expect.poll(() => server.sessions.length).toBeGreaterThan(0);
   expect(server.sessions[0]).toMatchObject({
-    audio: { input: { transcription: { model: 'komorebi-transcribe2' } } },
+    audio: { input: { transcription: { model: 'komorebi-qwen3tw' } } },
     komorebi: { refine: 'cpu-e2b' },
   });
 

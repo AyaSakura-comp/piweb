@@ -205,15 +205,16 @@ export function saveVoiceSettings(settings, storage = globalThis.localStorage) {
 }
 
 /**
- * The Dictation model and refine options for these settings. Both live partials and
- * finished sentences are recognized by Cohere Transcribe 2 (2B Q5_K via transcribe2.cpp
- * on pure CPU, 0 VRAM; `komorebi-transcribe2*`). The clean-up model can be any Komorebi
+ * The Dictation model and refine options for these settings. Finished sentences are
+ * recognized by Qwen3-ASR-1.7B-zh-TW (the Taiwan Mandarin and code-switching fine-tune,
+ * Q5_K_M via transcribe.cpp on pure CPU, 0 VRAM; `komorebi-qwen3tw*`), the words shown
+ * while speaking by Cohere Transcribe 2. The clean-up model can be any Komorebi
  * server backend (default `cpu-e2b`, e.g. `qwen4-35b`, `cpu-lfm`, `npu-lfm`, `npu-e2b`,
  * `gpu`), a custom OpenAI-compatible API, or Anthropic's Claude API.
  */
 export function dictationOptions(settings) {
   // LFM3 on the CPU has its own model id; every other backend goes by name.
-  const hostModel = (id) => (id === 'cpu-lfm' ? 'komorebi-transcribe2-cpu-lfm' : 'komorebi-transcribe2');
+  const hostModel = (id) => (id === 'cpu-lfm' ? 'komorebi-qwen3tw-cpu-lfm' : 'komorebi-qwen3tw');
   // An external API with a field still missing cleans up with the default model.
   const fallback = DEFAULT_VOICE_SETTINGS.refineBackend;
   const url = settings.url || DEFAULT_VOICE_SETTINGS.url;
@@ -234,7 +235,7 @@ export function dictationOptions(settings) {
       return {
         url,
         processing,
-        model: 'komorebi-transcribe2',
+        model: 'komorebi-qwen3tw',
         refine: {
           provider: 'openai',
           base_url: baseUrl,
@@ -250,7 +251,7 @@ export function dictationOptions(settings) {
       return {
         url,
         processing,
-        model: 'komorebi-transcribe2',
+        model: 'komorebi-qwen3tw',
         refine: {
           provider: 'anthropic',
           ...(settings.refineUrl ? { base_url: settings.refineUrl } : {}),

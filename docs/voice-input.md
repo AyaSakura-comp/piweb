@@ -199,10 +199,17 @@ stop so iOS does not ask for permission again.
 
 Per browser (`localStorage` `piweb.voiceIme.settings`; `tidy` added 2026-10-26, `callAudio` 2026-10-27):
 
-The recognizer is not a setting: both live partials and finished sentences are recognized by
-**Cohere Transcribe 2 (2B Q5_K via `transcribe2.cpp`, pure CPU, 0 VRAM)**
-(`komorebi-transcribe2*`, ~80–150 ms for typical sentences; replaced TEA-ASR + Gemma E2B on
-2026-12-10). When the host cannot start the recognizer, the box says 語音辨識無法啟動（…）.
+The recognizer is not a setting: finished sentences are recognized by
+**Qwen3-ASR-1.7B-zh-TW (Maxkuo's Taiwan Mandarin and code-switching fine-tune, Q5_K_M via
+`transcribe.cpp`, pure CPU, 0 VRAM)** (`komorebi-qwen3tw*`, since 2027-01-02, when the owner
+asked for Gemini-level accuracy on Taiwanese speech and then 「Deploy to komorebi sdk，然後 piweb
+用這套」; median ~0.5 s a sentence, 90th percentile ~1 s). The words shown while speaking still
+come from Cohere Transcribe 2 (2B Q5_K via `transcribe2.cpp`, ~80–150 ms), which recognized
+the finished sentences too from 2026-12-10 until then. On 581 Taiwanese clips the new
+recognizer makes about 1 point fewer errors and ties Gemini 3.8 Flash (komorebi-voice
+DESIGN.md 5.7). To go back: `komorebi-transcribe2` in `dictationOptions`
+(`public/voice-ime.js`). When the host cannot start the recognizer, the box says
+語音辨識無法啟動（…）.
 
 | field | default | meaning |
 |---|---|---|
@@ -210,7 +217,7 @@ The recognizer is not a setting: both live partials and finished sentences are r
 | 整理草稿 (switch) | on | off = the SDK's `refine: false` (the Komorebi IME page's 整理全文 switch): sentences go in as heard, nothing is rewritten, fastest and unaffected by a busy host; the clean-up API fields grey out. `setRefine` applies it from the next sentence |
 | 通話模式收音 (switch) | on | the SDK's `processing`: the browser's echo cancellation, noise suppression and auto gain (`getUserMedia`). On an iPhone that is the voice processing used for calls; off records the microphone as is and leaves the cleaning to Komorebi's DeepFilterNet 3. A change reopens the microphone |
 | 全螢幕自動送出 (switch) | on | full-screen reading (a tap on the transcript) hides the composer; the draft floats over the transcript's lower corner (`public/voice-float.js`) and, as soon as the sentence said there has landed (heard and cleaned up), is sent like Send, with no wait. Off, it only floats. A draft that was in the box before full screen began is never sent by itself; a finger on the floating draft while a sentence is still being heard keeps it unsent and brings the composer back |
-| 整理模型 (select) | `Gemma 4 E2B（CPU，預設）` | lists Komorebi's `GET /v1/models` `refine_backends` (default `cpu-e2b` since 2026-12-15, LFM3 2B `cpu-lfm` before; plus host models such as `qwen4-35b`, `cpu-lfm`, `npu-lfm`, `npu-e2b`, `gpu`, or any `KOMOREBI_REFINE_CONFIG` backend; a browser that still has the old default `cpu-lfm` saved follows to `cpu-e2b` once, and LFM3 picked after that is kept) as well as external **OpenAI 相容 API** and **Anthropic API（Claude）**. Selecting a host backend sends `{model: 'komorebi-transcribe2', refine: '<id>'}`; selecting `openai` or `anthropic` reveals the API URL / 模型 / API key fields |
+| 整理模型 (select) | `Gemma 4 E2B（CPU，預設）` | lists Komorebi's `GET /v1/models` `refine_backends` (default `cpu-e2b` since 2026-12-15, LFM3 2B `cpu-lfm` before; plus host models such as `qwen4-35b`, `cpu-lfm`, `npu-lfm`, `npu-e2b`, `gpu`, or any `KOMOREBI_REFINE_CONFIG` backend; a browser that still has the old default `cpu-lfm` saved follows to `cpu-e2b` once, and LFM3 picked after that is kept) as well as external **OpenAI 相容 API** and **Anthropic API（Claude）**. Selecting a host backend sends `{model: 'komorebi-qwen3tw', refine: '<id>'}`; selecting `openai` or `anthropic` reveals the API URL / 模型 / API key fields |
 | API URL / 模型 / API key | — | shown only when `整理模型` is set to external OpenAI-compatible or Anthropic API |
 
 A change applies at once: a new server reconnects, a new clean-up model applies

@@ -30,7 +30,7 @@ describe('voice input settings', () => {
     expect(dictationOptions(settings)).toEqual({
       url: 'wss://komorebi.crayfish-monitor.ts.net/v1/realtime',
       processing: true,
-      model: 'komorebi-transcribe2',
+      model: 'komorebi-qwen3tw',
       refine: 'cpu-e2b',
     });
   });
@@ -43,7 +43,7 @@ describe('voice input settings', () => {
     const moved = readVoiceSettings(old);
     expect(moved.refineBackend).toBe('cpu-e2b');
     expect(moved.callAudio).toBe(false);
-    expect(dictationOptions(moved)).toMatchObject({ model: 'komorebi-transcribe2', refine: 'cpu-e2b' });
+    expect(dictationOptions(moved)).toMatchObject({ model: 'komorebi-qwen3tw', refine: 'cpu-e2b' });
     // Another model chosen under the old default is a choice, and stays.
     expect(
       readVoiceSettings(
@@ -54,7 +54,7 @@ describe('voice input settings', () => {
     saveVoiceSettings({ ...moved, refineBackend: 'cpu-lfm' }, old);
     expect(readVoiceSettings(old).refineBackend).toBe('cpu-lfm');
     expect(dictationOptions(readVoiceSettings(old))).toMatchObject({
-      model: 'komorebi-transcribe2-cpu-lfm',
+      model: 'komorebi-qwen3tw-cpu-lfm',
       refine: 'cpu-lfm',
     });
     // The marker is not a setting: what is read back has the settings' keys only.
@@ -73,7 +73,7 @@ describe('voice input settings', () => {
     expect(dictationOptions(settings)).toEqual({
       url: 'wss://voice.example/v1/realtime',
       processing: true,
-      model: 'komorebi-transcribe2',
+      model: 'komorebi-qwen3tw',
       refine: { provider: 'openai', base_url: 'https://api.example/v1', model: 'tidy', api_key: 'k' },
     });
   });
@@ -84,7 +84,7 @@ describe('voice input settings', () => {
     expect(dictationOptions(readVoiceSettings(storage))).toEqual({
       url: DEFAULT_VOICE_SETTINGS.url,
       processing: true,
-      model: 'komorebi-transcribe2',
+      model: 'komorebi-qwen3tw',
       refine: 'qwen4-35b',
     });
 
@@ -100,14 +100,14 @@ describe('voice input settings', () => {
     expect(dictationOptions(readVoiceSettings(storage))).toEqual({
       url: DEFAULT_VOICE_SETTINGS.url,
       processing: true,
-      model: 'komorebi-transcribe2',
+      model: 'komorebi-qwen3tw',
       refine: { provider: 'anthropic', model: 'claude-haiku-4-5', api_key: 'sk-ant-test' },
     });
 
     // Incomplete external config keeps server default until model & key are filled.
     expect(
       dictationOptions({ ...DEFAULT_VOICE_SETTINGS, refineBackend: 'anthropic', refineModel: 'claude-haiku-4-5' }),
-    ).toMatchObject({ model: 'komorebi-transcribe2', refine: 'cpu-e2b' });
+    ).toMatchObject({ model: 'komorebi-qwen3tw', refine: 'cpu-e2b' });
   });
 
   it('builds /v1/models URL and deduplicates host refine_backends while keeping custom ones', () => {
@@ -137,7 +137,7 @@ describe('voice input settings', () => {
     saveVoiceSettings({ ...DEFAULT_VOICE_SETTINGS, tidy: false }, storage);
     const settings = readVoiceSettings(storage);
     expect(settings.tidy).toBe(false);
-    expect(dictationOptions(settings)).toMatchObject({ model: 'komorebi-transcribe2', refine: false });
+    expect(dictationOptions(settings)).toMatchObject({ model: 'komorebi-qwen3tw', refine: false });
     // Off wins over a custom clean-up API too; on by default.
     expect(
       dictationOptions({ ...settings, refineBackend: 'openai', refineUrl: 'https://api.example/v1' }).refine,
@@ -256,7 +256,7 @@ describe('voice status', () => {
   const backends = (asr: string, refine: string, reason = '') => ({
     type: 'komorebi.backends',
     backends: [
-      { role: 'asr', name: 'transcribe2', state: asr, reason: asr === 'unavailable' ? reason : '' },
+      { role: 'asr', name: 'qwen3tw', state: asr, reason: asr === 'unavailable' ? reason : '' },
       { role: 'refine', name: 'cpu-e2b', state: refine, reason: refine === 'unavailable' ? reason : '' },
     ],
   });
